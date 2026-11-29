@@ -8,6 +8,7 @@ import pytest
 
 from robotsix_mill.agents import (
     base,
+    ci_gate_parity,
     explore,
     fs_tools,
     jscpd_tool,
@@ -105,6 +106,11 @@ def _setup_patches(monkeypatch, **overrides):
     mock_jscpd = MagicMock(return_value=_make_fake_tool("jscpd_tool"))
     mocks["make_jscpd_tool"] = mock_jscpd
     monkeypatch.setattr(jscpd_tool, "make_jscpd_tool", mock_jscpd)
+
+    # make_ci_gate_parity_tool
+    mock_ci_gate_parity = MagicMock(return_value=_make_fake_tool("ci_gate_parity_tool"))
+    mocks["make_ci_gate_parity_tool"] = mock_ci_gate_parity
+    monkeypatch.setattr(ci_gate_parity, "make_ci_gate_parity_tool", mock_ci_gate_parity)
 
     # load_overlay
     mock_load_overlay = MagicMock(return_value="")
@@ -354,6 +360,50 @@ def test_no_jscpd_when_false(settings, monkeypatch, tmp_path):
         include_jscpd=False,
     )
     mocks["make_jscpd_tool"].assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# include_ci_gate_parity
+# ---------------------------------------------------------------------------
+
+
+def test_include_ci_gate_parity_adds_tool(settings, monkeypatch, tmp_path):
+    """When include_ci_gate_parity=True, the ci_gate_parity tool is appended
+    to the tool list."""
+    mocks = _setup_patches(monkeypatch)
+
+    run_periodic_agent(
+        settings=settings,
+        definition_name="test",
+        max_gaps=5,
+        repo_dir=tmp_path,
+        memory="mem",
+        recent_proposals="props",
+        prompt_tail="Tail.",
+        include_ci_gate_parity=True,
+    )
+
+    mocks["make_ci_gate_parity_tool"].assert_called_once()
+    tools_arg = mocks["build_agent_from_definition"].call_args[1]["tools"]
+    tool_names = [t.__name__ for t in tools_arg]
+    assert "ci_gate_parity_tool" in tool_names
+
+
+def test_no_ci_gate_parity_when_false(settings, monkeypatch, tmp_path):
+    """When include_ci_gate_parity=False, ci_gate_parity is not created."""
+    mocks = _setup_patches(monkeypatch)
+
+    run_periodic_agent(
+        settings=settings,
+        definition_name="test",
+        max_gaps=5,
+        repo_dir=tmp_path,
+        memory="mem",
+        recent_proposals="props",
+        prompt_tail="Tail.",
+        include_ci_gate_parity=False,
+    )
+    mocks["make_ci_gate_parity_tool"].assert_not_called()
 
 
 # ---------------------------------------------------------------------------
