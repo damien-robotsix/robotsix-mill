@@ -29,6 +29,7 @@ from ..agents.ops_classify import OpsClassifyVerdict, run_ops_classify_agent
 from ..agents.runners.diagnostic_events import emit_diagnostic_event
 from ..agents.scope_classify import run_scope_classify_agent
 from ..config import Settings
+from ..core.dedup import ticket_texts_overlap
 from ..core.models import SourceKind, Ticket, TicketKind
 from ..core.states import State
 from .base import Outcome, Stage, StageContext
@@ -202,10 +203,27 @@ class ClassifyStage(Stage):
             except Exception:
                 desc = ""
             candidate_texts.append(f"{t.title} {desc}")
-        if not any_candidate_overlap(
-            draft_title=title,
-            draft_body=body,
-            candidates_texts=candidate_texts,
+
+        # Partial-overlap broadening: a candidate sharing the draft's
+        # target path (same workflow file, same Dockerfile) or decision
+        # keyword (digest-pin, job_split, required contexts, reusable
+        # migration) must reach the LLM even when its Jaccard ranking
+        # fell below the cap — the near-exact pool misses a differently
+        # phrased ticket that re-poses a decision an open ticket already
+        # poses.
+        overlap_candidates = [
+            t
+            for t, text in zip(candidates, candidate_texts, strict=True)
+            if ticket_texts_overlap(title, body, text)
+        ]
+
+        if (
+            not any_candidate_overlap(
+                draft_title=title,
+                draft_body=body,
+                candidates_texts=candidate_texts,
+            )
+            and not overlap_candidates
         ):
             return None
 
@@ -216,6 +234,8 @@ class ClassifyStage(Stage):
             candidates=candidates,
             max_candidates=s.dedup_max_candidates,
         )
+        if overlap_candidates:
+            top = (overlap_candidates + top)[: s.dedup_max_candidates]
         # Build candidates_json: one H2 section per candidate.
         lines: list[str] = []
         for t in top:
