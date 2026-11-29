@@ -1538,3 +1538,97 @@ def test_non_policy_addition_draft_is_not_labelled(tmp_path):
     assert _parse_labels(ticket.labels) == []
 
     db.reset_engine()
+
+
+# --- drafting-stage pre-CREATE partial-overlap guard (#drafting-dedup-open-ticket-partial-overlap) ---
+
+
+def test_survey_draft_suppressed_when_open_ticket_covers_target_path(
+    tmp_path, monkeypatch
+):
+    """A SURVEY draft whose target workflow is already covered by an OPEN
+    ticket on the board is suppressed instead of filed — the partial
+    overlap (same target path/decision) the gap-id and exact-title
+    checks cannot see because the phrasing differs."""
+    settings = _make_settings(tmp_path)
+    db.reset_engine()
+    db.init_db(settings, board_id="test-board")
+    service = TicketService(settings, board_id="test-board")
+
+    # An OPEN ticket already targets the same workflow file + decision.
+    prior = service.create(
+        "Migrate the inline test job to python-ci",
+        "blocked: folding the inline lint/typecheck/test jobs into "
+        "python-ci.yml at .github/workflows/ci.yml collides with "
+        "branch-protection required contexts",
+    )
+
+    memory_file = tmp_path / "memory.md"
+    memory_file.write_text("mem", encoding="utf-8")
+
+    agent_fn = _make_agent(
+        updated_memory="mem",
+        draft_titles=["fleet-standard: move the test job to the reusable workflow"],
+        draft_bodies=[
+            (
+                "Audited .github/workflows/ci.yml — the inline test job should "
+                "migrate to the reusable python-ci workflow."
+            )
+        ],
+    )
+
+    result = run_agent_pass(
+        agent_fn,
+        memory_file=memory_file,
+        source_label=SourceKind.SURVEY,
+        service=service,
+        settings=settings,
+        repo_dir=None,
+    )
+
+    # No new ticket — the draft was suppressed onto the open ticket.
+    assert result.drafts_created == []
+    tickets = service.list()
+    assert [t.id for t in tickets] == [prior.id]
+
+    db.reset_engine()
+
+
+def test_survey_draft_files_when_no_open_overlap(tmp_path, monkeypatch):
+    """A SURVEY draft touching a target NO open ticket covers is filed
+    normally — the guard never suppresses disjoint findings."""
+    settings = _make_settings(tmp_path)
+    db.reset_engine()
+    db.init_db(settings, board_id="test-board")
+    service = TicketService(settings, board_id="test-board")
+
+    # Open ticket is about the workflow; the draft targets a doc file.
+    service.create(
+        "Migrate the inline test job to python-ci",
+        "folding the inline test job into python-ci.yml — .github/workflows/ci.yml",
+    )
+
+    memory_file = tmp_path / "memory.md"
+    memory_file.write_text("mem", encoding="utf-8")
+
+    agent_fn = _make_agent(
+        updated_memory="mem",
+        draft_titles=["docs: README contribution section missing"],
+        draft_bodies=["CONTRIBUTING.md lacks a testing section."],
+    )
+
+    result = run_agent_pass(
+        agent_fn,
+        memory_file=memory_file,
+        source_label=SourceKind.SURVEY,
+        service=service,
+        settings=settings,
+        repo_dir=None,
+    )
+
+    # Draft IS created (1 child + 1 rollup epic).
+    assert len(result.drafts_created) == 1
+    tickets = service.list()
+    assert len(tickets) == 3  # 1 prior + 1 draft + 1 rollup EPIC
+
+    db.reset_engine()

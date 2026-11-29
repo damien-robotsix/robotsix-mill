@@ -439,3 +439,51 @@ def test_classify_no_overlap_skips_dedup(classify_stage, service, settings):
 
     assert outcome.next_state == State.DRAFT
     mock_dedup.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Partial-overlap broadening — same target path / decision reaches the LLM
+# ---------------------------------------------------------------------------
+def test_classify_partial_overlap_candidate_reaches_llm(
+    classify_stage, service, settings
+):
+    """A ticket sharing the draft's target workflow file or decision
+    keyword is injected into the LLM candidates even when the
+    Jaccard-ranked pool is empty — the near-exact dedup misses a
+    differently phrased ticket that re-poses an open decision."""
+    existing = service.create(
+        "Migrate the inline test job to python-ci",
+        "blocked: folding the inline test job into python-ci.yml at "
+        ".github/workflows/ci.yml collides with branch-protection "
+        "required contexts",
+        source="test",
+        kind=TicketKind.TASK,
+        board_id="test-board",
+    )
+    ticket = _make_classifying_ticket(
+        service,
+        "Move the test job into the reusable workflow",
+        "same target: .github/workflows/ci.yml",
+    )
+
+    with (
+        patch(
+            "robotsix_mill.stages.classify.run_ops_classify_agent",
+            return_value=None,
+        ),
+        patch(
+            "robotsix_mill.stages.classify.rank_candidates_by_similarity",
+            return_value=[],
+        ),
+        patch(
+            "robotsix_mill.stages.classify.run_dedup_check",
+            return_value={"duplicate_of": None},
+        ) as mock_dedup,
+    ):
+        ctx = _make_ctx(service, settings)
+        outcome = classify_stage.run(ticket, ctx)
+
+    assert outcome.next_state == State.DRAFT
+    call = mock_dedup.call_args
+    assert call is not None
+    assert existing.id in call.kwargs["candidates_json"]
