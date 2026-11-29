@@ -20,7 +20,12 @@ from typing import Any
 import yaml
 
 from ...config import Settings
-from ...core.dedup import _extract_paths, annotate_child_body, find_inflight_overlap
+from ...core.dedup import (
+    _extract_paths,
+    annotate_child_body,
+    find_inflight_overlap,
+    find_open_ticket_overlaps,
+)
 from ...core.models import (
     SourceKind,
     Ticket,
@@ -62,6 +67,18 @@ _SCANNER_SOURCES: frozenset[SourceKind] = frozenset(
 )
 
 _ROLLUP_EPIC_TITLE_PREFIX = "Rollup: "
+
+# Drafting stages gated by the pre-CREATE open-ticket overlap guard (gap:
+# drafting-dedup-open-ticket-partial-overlap). Survey, meta and audit are
+# the stages that file per-repo findings whose phrasing drifts across
+# runs, so the gap-id / exact-title dedup and the post-refine duplicate
+# stage miss partial overlaps with tickets already OPEN on the target
+# repo (same target path or same posed decision). "fleet-compliance"
+# findings are filed under SURVEY / AUDIT — there is no dedicated
+# SourceKind for them.
+_DRAFT_OVERLAP_GUARD_SOURCES: frozenset[SourceKind] = frozenset(
+    {SourceKind.SURVEY, SourceKind.META, SourceKind.AUDIT}
+)
 
 # Free-form label stamped on survey/audit drafts that propose a new
 # standing CI workflow, a new fleet-wide standard, or a new required
@@ -1168,6 +1185,56 @@ def _create_one_draft(
                 i,
                 target_board_id,
                 dup_id,
+            )
+            return None, ""
+
+    # Pre-CREATE partial-overlap guard (drafting stages only): when an
+    # OPEN ticket on the target board already covers this draft's target
+    # path (e.g. ``.github/workflows/ci.yml``, ``Dockerfile``) or a
+    # decision keyword (digest-pin, job_split, required contexts,
+    # reusable migration), suppress the draft — filing it would run the
+    # full pipeline in parallel and re-ask a decision an open ticket
+    # already poses (or is blocked on).
+    if source_label in _DRAFT_OVERLAP_GUARD_SOURCES:
+        overlaps = find_open_ticket_overlaps(
+            target_service,
+            target_board_id,
+            settings,
+            title,
+            body,
+        )
+        if overlaps:
+            covered = overlaps[0]
+            log.info(
+                "%s draft %d suppressed — open ticket %s on board %s already "
+                "covers target path/decision: %s",
+                source_label,
+                i,
+                covered.id,
+                target_board_id,
+                title,
+            )
+            try:
+                target_service.add_history_note(
+                    covered.id,
+                    f"overlapping draft suppressed by {source_label} on "
+                    f"{date.today().isoformat()} (target path/decision overlap)",
+                )
+            except Exception:
+                log.warning(
+                    "%s: failed to record suppression note on %s",
+                    source_label,
+                    covered.id,
+                )
+            # Keep the scanned repo's evidence on the covering ticket so the
+            # open ticket remains the single source (mirrors the gap-id
+            # dedup branch).
+            _add_observed_on_evidence(
+                target_service,
+                settings,
+                covered.id,
+                body,
+                source_label,
             )
             return None, ""
 

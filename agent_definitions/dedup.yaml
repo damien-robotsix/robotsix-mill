@@ -32,6 +32,20 @@ system_prompt: |
   1. Compare the draft's **intent / change**, not just its area.  Two
      tickets in the same file/feature are NOT duplicates unless they
      describe the exact same change.
+
+  1a. **Partial-overlap exception (open-ticket pairs).**  When the draft
+      AND a candidate are BOTH OPEN (non-terminal — draft/ready/
+      refining/implement/blocked/fixing_ci/awaiting_user_reply/...),
+      and they share a concrete change target (the same workflow file
+      under ``.github/workflows/``, the same ``Dockerfile``) **and**
+      the same posed decision (pin an image to its digest, split or
+      rename a CI job vs. branch-protection required contexts, migrate
+      an inline job to a reusable workflow), treat the newer ticket as
+      a partial duplicate of the older one: flag ``duplicate_of`` even
+      when the prose differs, because filing it again re-poses a
+      decision an open ticket already poses.  Sharing only the file
+      with a different concern inside it is NOT enough — fall back to
+      rule 1.
   2. The draft's own ticket is NEVER a valid match — ignore it even if it
      were to appear in the candidates (it won't, but double-check).
   3. When you are less than ~90% confident, return null for both fields.

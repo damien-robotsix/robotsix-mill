@@ -36,11 +36,15 @@ from robotsix_mill.core.dedup import (
     _label_gate,
     _scope_paths,
     annotate_child_body,
+    extract_decision_keywords,
     find_child_overlaps,
     find_inflight_overlap,
+    find_open_ticket_overlaps,
     find_prior_matching_ticket,
     normalize,
     paths_excluding_out_of_scope,
+    target_paths,
+    ticket_texts_overlap,
 )
 from robotsix_mill.core.models import SourceKind, Ticket, TicketKind
 from robotsix_mill.core.service import TicketService
@@ -1992,3 +1996,176 @@ def test_paths_excluding_reference_section_path_in_both_returned():
     result = paths_excluding_out_of_scope(body)
     assert "agent_definitions/periodic/agent_check.yaml" in result
     assert "tests/core/test_foo.py" in result
+
+
+# ---------------------------------------------------------------------------
+# Drafting-stage partial-overlap dedup (pre-CREATE / classify broadening)
+# ---------------------------------------------------------------------------
+
+
+def test_extract_decision_keywords_digest_pin():
+    kw = extract_decision_keywords(
+        "digest-pin ghcr.io/astral-sh/uv:0.12.21 at Dockerfile:7"
+    )
+    assert "digest-pin" in kw
+
+
+def test_extract_decision_keywords_digest_pin_alternate_wording():
+    kw = extract_decision_keywords("pin the base image to its digest")
+    assert "digest-pin" in kw
+
+
+def test_extract_decision_keywords_migration_and_contexts():
+    kw = extract_decision_keywords(
+        "migrate the inline test job into the reusable python-ci workflow; "
+        "splitting jobs collides with branch-protection required contexts"
+    )
+    assert "reusable-migration" in kw
+    assert "required-contexts" in kw
+    assert "job_split" in kw
+
+
+def test_extract_decision_keywords_none():
+    assert extract_decision_keywords("add unit tests for coding.py") == set()
+    assert extract_decision_keywords("") == set()
+
+
+def test_target_paths_includes_bare_dockerfile():
+    paths = target_paths("pin the base image in Dockerfile:7")
+    assert "Dockerfile" in paths
+
+
+def test_target_paths_includes_workflow_files():
+    paths = target_paths("fold the jobs in .github/workflows/ci.yml into python-ci.yml")
+    assert ".github/workflows/ci.yml" in paths
+    assert "python-ci.yml" in paths
+
+
+def test_ticket_texts_overlap_shared_path():
+    assert ticket_texts_overlap(
+        "add a job to the ci workflow",
+        ".github/workflows/ci.yml",
+        "migrate the test job — target .github/workflows/ci.yml",
+    )
+
+
+def test_ticket_texts_overlap_shared_keyword_without_shared_path():
+    # No shared path, but both pose the same digest-pin decision.
+    assert ticket_texts_overlap(
+        "digest-pin the uv base image",
+        "",
+        "pin base image to its digest in Dockerfile",
+    )
+
+
+def test_ticket_texts_overlap_disjoint_texts_no_match():
+    assert not ticket_texts_overlap(
+        "healthcheck for the container",
+        "add HEALTHCHECK to Dockerfile",
+        "docs: fix a typo in README",
+    )
+
+
+def test_ticket_texts_overlap_draft_without_signal_never_matches():
+    assert not ticket_texts_overlap(
+        "unrelated", "no path or decision keywords", "Dockerfile digest-pin"
+    )
+
+
+def test_find_open_ticket_overlaps_path_match(settings):
+    _, prior = _seed(
+        settings,
+        title="migrate the inline test job",
+        body="target: .github/workflows/ci.yml",
+    )
+    matches = find_open_ticket_overlaps(
+        _svc(settings),
+        _BOARD,
+        settings,
+        title="fold the inline jobs",
+        body="python-ci.yml + .github/workflows/ci.yml",
+    )
+    assert [t.id for t in matches] == [prior.id]
+
+
+def test_find_open_ticket_overlaps_keyword_match(settings):
+    _, prior = _seed(
+        settings,
+        title="pin astral uv to digest",
+        body="digest-pin ghcr.io/astral-sh/uv:0.12.21 in Dockerfile",
+    )
+    matches = find_open_ticket_overlaps(
+        _svc(settings),
+        _BOARD,
+        settings,
+        title="digest-pin the same uv stage",
+        body="Dockerfile",
+    )
+    assert [t.id for t in matches] == [prior.id]
+
+
+def test_find_open_ticket_overlaps_excludes_terminal_and_epic(settings):
+    svc = _svc(settings)
+    closed = svc.create(
+        title="closed workflow ticket",
+        description=".github/workflows/ci.yml",
+        source="test",
+    )
+    svc.transition(closed.id, State.CLOSED, note="duplicate")
+    errored = svc.create(
+        title="errored workflow ticket",
+        description=".github/workflows/ci.yml",
+        source="test",
+    )
+    svc.transition(errored.id, State.ERRORED, note="boom")
+    svc.create(
+        title="rollup epic",
+        description=".github/workflows/ci.yml",
+        source="test",
+        kind=TicketKind.EPIC,
+    )
+    open_task = svc.create(
+        title="open workflow ticket",
+        description=".github/workflows/ci.yml",
+        source="test",
+    )
+    matches = find_open_ticket_overlaps(
+        _svc(settings),
+        _BOARD,
+        settings,
+        title="touches the workflow",
+        body=".github/workflows/ci.yml",
+    )
+    assert [t.id for t in matches] == [open_task.id]
+
+
+def test_find_open_ticket_overlaps_disjoint_returns_empty(settings):
+    _seed(
+        settings,
+        title="workflow ticket",
+        body=".github/workflows/ci.yml",
+    )
+    assert (
+        find_open_ticket_overlaps(
+            _svc(settings),
+            _BOARD,
+            settings,
+            title="completely unrelated",
+            body="add unit tests",
+        )
+        == []
+    )
+
+
+def test_find_open_ticket_overlaps_no_signal_returns_empty(settings):
+    _seed(
+        settings,
+        title="workflow ticket",
+        body=".github/workflows/ci.yml",
+    )
+    assert (
+        find_open_ticket_overlaps(
+            _svc(settings), _BOARD, settings, title="unrelated", body="prose"
+        )
+        == []
+    )
