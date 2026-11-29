@@ -810,6 +810,7 @@ def test_audit_agent_tool_set(tmp_path, monkeypatch):
     assert cap["tools"] == [
         "ask_user",
         "ask_web_knowledge",
+        "audit_ci_gate_parity_tool",
         "audit_workflow_callers_tool",
         "detect_duplication",
         "explore",

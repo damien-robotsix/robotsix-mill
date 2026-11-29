@@ -168,6 +168,7 @@ def _build_periodic_tools(
     repo_dir: Path,
     include_jscpd: bool,
     include_workflow_caller_audit: bool,
+    include_ci_gate_parity: bool = False,
     include_run_command: bool,
     include_parallel_commands: bool = False,
     include_write_file: bool = False,
@@ -215,6 +216,11 @@ def _build_periodic_tools(
 
         tools.append(make_workflow_caller_audit_tool(repo_dir))
 
+    if include_ci_gate_parity:
+        from .ci_gate_parity import make_ci_gate_parity_tool
+
+        tools.append(make_ci_gate_parity_tool(repo_dir))
+
     tools.extend(ro)
     return tools
 
@@ -232,6 +238,7 @@ def run_periodic_agent(
     include_forge_url: bool = False,
     include_jscpd: bool = False,
     include_workflow_caller_audit: bool = False,
+    include_ci_gate_parity: bool = False,
     include_run_command: bool = False,
     include_parallel_commands: bool = False,
     include_write_file: bool = False,
@@ -280,6 +287,11 @@ def run_periodic_agent(
         When ``True``, appends ``make_workflow_caller_audit_tool(repo_dir)``
         — a deterministic detector for broken reusable-workflow callers
         (wrong org / missing permissions) — to the tool list.
+    include_ci_gate_parity:
+        When ``True``, appends ``make_ci_gate_parity_tool(repo_dir)``
+        — a deterministic detector for CI↔local gate-parity drift (unwired
+        ``scripts/check_*.py`` references / inline consistency one-liners) —
+        to the tool list.
     include_run_command:
         When ``True``, adds ``"run_command"`` to the fs-tool name
         filter (default filter is ``{"read_file", "list_dir"}``).
@@ -337,6 +349,7 @@ def run_periodic_agent(
             repo_dir=repo_dir,
             include_jscpd=include_jscpd,
             include_workflow_caller_audit=include_workflow_caller_audit,
+            include_ci_gate_parity=include_ci_gate_parity,
             include_run_command=include_run_command,
             include_parallel_commands=include_parallel_commands,
             include_write_file=include_write_file,
@@ -475,6 +488,7 @@ def make_agent_runner(
     include_forge_url: bool = False,
     include_jscpd: bool = False,
     include_workflow_caller_audit: bool = False,
+    include_ci_gate_parity: bool = False,
     include_run_command: bool = False,
     include_parallel_commands: bool = False,
     include_write_file: bool = False,
@@ -533,6 +547,7 @@ def make_agent_runner(
                 include_forge_url=include_forge_url,
                 include_jscpd=include_jscpd,
                 include_workflow_caller_audit=include_workflow_caller_audit,
+                include_ci_gate_parity=include_ci_gate_parity,
                 include_run_command=include_run_command,
                 include_parallel_commands=include_parallel_commands,
                 include_write_file=include_write_file,
