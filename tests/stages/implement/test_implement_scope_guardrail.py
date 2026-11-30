@@ -2852,3 +2852,321 @@ def test_spec_command_implies_path(spec, path, expected):
     )
 
     assert _spec_command_implies_path(spec, path) is expected
+
+
+# --- natural-deliverable auto-accept (stray-file gate) -------------------
+# Regression tests for the two blocked-ticket incidents on
+# robotsix-github-workflows (2d27, 461c): the gate must auto-accept — with
+# a gate notice instead of a BLOCK — the ticket's own deliverables that
+# the extracted scope under-enumerates but the ticket body prescribes or
+# names.
+
+
+def test_stray_file_gate_auto_accepts_spec_prescribed_deliverable(
+    ctx_factory, tmp_path, monkeypatch
+):
+    """2d27 shape: a script whose directory the spec cites via a sibling
+    ("mirroring the existing scripts/check_workflow_rules.py pattern") and
+    whose stem names the ticket is auto-accepted as in-scope — no BLOCK,
+    no scope-triage LLM, file survives."""
+    remote = make_bare_repo(tmp_path)
+    ctx = ctx_factory(forge_remote_url=remote, test_command="true")
+    t = _ticket(
+        ctx,
+        title="Add a CI guard flagging reusable python-ci inputs",
+        body=(
+            "Add a script (mirroring the existing "
+            "scripts/check_workflow_rules.py pattern) wired as a blocking "
+            "step in ci.yml."
+        ),
+    )
+    _write_file_map(ctx, t, "a.txt")
+
+    repo = ctx.service.workspace(t).dir / "repo"
+    _clone_repo_to(ctx, remote, repo)
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "check_reusable_input_staleness.py").write_text(
+        "print('guard')\n"
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "wip deliverable")
+
+    import robotsix_mill.agents.scope_triage as scope_triage_mod
+
+    monkeypatch.setattr(
+        scope_triage_mod,
+        "run_scope_triage_agent",
+        lambda **_k: (_ for _ in ()).throw(
+            AssertionError("auto-accepted deliverable must not reach scope-triage")
+        ),
+    )
+
+    result = ImplementStage._run_scope_guardrail(
+        ctx,
+        t,
+        repo,
+        f"mill/{t.id}",
+        summary="agent summary",
+        ref_files=None,
+        file_map={"a.txt"},
+        settings=ctx.settings,
+        spec="Add a script (mirroring the existing "
+        "scripts/check_workflow_rules.py pattern) wired as a blocking "
+        "step in ci.yml.",
+        current_feedback=None,
+    )
+
+    assert result.action == "skip_iteration"
+    assert result.outcome is None
+    assert (repo / "scripts" / "check_reusable_input_staleness.py").exists()
+    notes = [ev.note for ev in ctx.service.history(t.id) if ev.note]
+    assert any(
+        "stray-file gate: auto-accepted as in-scope" in n
+        and "check_reusable_input_staleness.py" in n
+        for n in notes
+    )
+
+
+def test_stray_file_gate_auto_accepts_pytest_test_companion(
+    ctx_factory, tmp_path, monkeypatch
+):
+    """461c shape (default pytest `python_files`): a test_*.py companion
+    named after a ticket feature is auto-accepted — gate notice, no BLOCK,
+    no scope-triage LLM."""
+    remote = make_bare_repo(tmp_path)
+    ctx = ctx_factory(forge_remote_url=remote, test_command="true")
+    t = _ticket(
+        ctx,
+        title="Run a secret scanner on this repo's own tree in CI",
+        body="Wire a secret scanner into CI as a blocking step.",
+    )
+    _write_file_map(ctx, t, "a.txt")
+
+    repo = ctx.service.workspace(t).dir / "repo"
+    _clone_repo_to(ctx, remote, repo)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_self_secret_scan.py").write_text(
+        "def test_scan():\n    assert True\n"
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "wip test companion")
+
+    import robotsix_mill.agents.scope_triage as scope_triage_mod
+
+    monkeypatch.setattr(
+        scope_triage_mod,
+        "run_scope_triage_agent",
+        lambda **_k: (_ for _ in ()).throw(
+            AssertionError("auto-accepted test companion must not reach scope-triage")
+        ),
+    )
+
+    result = ImplementStage._run_scope_guardrail(
+        ctx,
+        t,
+        repo,
+        f"mill/{t.id}",
+        summary="agent summary",
+        ref_files=None,
+        file_map={"a.txt"},
+        settings=ctx.settings,
+        spec="Wire a secret scanner into CI as a blocking step.",
+        current_feedback=None,
+    )
+
+    assert result.action == "skip_iteration"
+    assert result.outcome is None
+    assert (repo / "tests" / "test_self_secret_scan.py").exists()
+    notes = [ev.note for ev in ctx.service.history(t.id) if ev.note]
+    assert any(
+        "stray-file gate: auto-accepted as in-scope" in n
+        and "test_self_secret_scan.py" in n
+        for n in notes
+    )
+
+
+def test_stray_file_gate_auto_accepts_repo_convention_test_name(
+    ctx_factory, tmp_path, monkeypatch
+):
+    """The observed hyphenated convention (a repo whose pytest config sets
+    `python_files = "test-*.py"`): test-check-reusable-input-staleness.py
+    is discovered by the repo's own config and auto-accepted alongside its
+    spec-prescribed script — together they must NOT BLOCK (the exact 2d27
+    failure)."""
+    remote = make_bare_repo(tmp_path)
+    ctx = ctx_factory(forge_remote_url=remote, test_command="true")
+    t = _ticket(
+        ctx,
+        title="Add a CI guard flagging reusable python-ci inputs",
+        body=(
+            "Add a script (mirroring the existing "
+            "scripts/check_workflow_rules.py pattern), wired as a blocking "
+            "step in ci.yml, with a test."
+        ),
+    )
+    _write_file_map(ctx, t, "a.txt")
+
+    repo = ctx.service.workspace(t).dir / "repo"
+    _clone_repo_to(ctx, remote, repo)
+    # The repo's OWN pytest config (``python_files = "test-*.py"``) already
+    # lives on the base branch — exactly the robotsix-github-workflows
+    # setup that auto-discovers the hyphenated test name.  The branch only
+    # adds the ticket's deliverables.
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npython_files = "test-*.py"\n',
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "seed pytest config")
+    _git(repo, "push", "origin", "main")
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "check_reusable_input_staleness.py").write_text(
+        "print('guard')\n"
+    )
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test-check-reusable-input-staleness.py").write_text(
+        "def test_guard():\n    assert True\n"
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "wip deliverable + companion")
+
+    import robotsix_mill.agents.scope_triage as scope_triage_mod
+
+    monkeypatch.setattr(
+        scope_triage_mod,
+        "run_scope_triage_agent",
+        lambda **_k: (_ for _ in ()).throw(
+            AssertionError("no file should reach scope-triage here")
+        ),
+    )
+
+    spec = (
+        "Add a script (mirroring the existing "
+        "scripts/check_workflow_rules.py pattern), wired as a blocking "
+        "step in ci.yml, with a test."
+    )
+    result = ImplementStage._run_scope_guardrail(
+        ctx,
+        t,
+        repo,
+        f"mill/{t.id}",
+        summary="agent summary",
+        ref_files=None,
+        file_map={"a.txt"},
+        settings=ctx.settings,
+        spec=spec,
+        current_feedback=None,
+    )
+
+    assert result.action == "skip_iteration", (
+        f"unexpected outcome note: {result.outcome and result.outcome.note}"
+    )
+    assert result.outcome is None
+    assert (repo / "scripts" / "check_reusable_input_staleness.py").exists()
+    assert (repo / "tests" / "test-check-reusable-input-staleness.py").exists()
+    notes = [ev.note for ev in ctx.service.history(t.id) if ev.note]
+    assert any("stray-file gate: auto-accepted as in-scope" in n for n in notes)
+
+
+def test_stray_file_gate_still_blocks_unrelated_added_py_file(ctx_factory, tmp_path):
+    """A .py file whose stem shares no token with the ticket and whose
+    directory the spec never cites remains a stray → BLOCK (no weakening
+    of the leak/junk backstop)."""
+    remote = make_bare_repo(tmp_path)
+    ctx = ctx_factory(forge_remote_url=remote, test_command="true")
+    t = _ticket(ctx, title="Fix button color", body="Change the CSS.")
+    _write_file_map(ctx, t, "a.txt")
+
+    repo = ctx.service.workspace(t).dir / "repo"
+    _clone_repo_to(ctx, remote, repo)
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "unrelated_tool.py").write_text("pass\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "wip unrelated")
+
+    result = ImplementStage._run_scope_guardrail(
+        ctx,
+        t,
+        repo,
+        f"mill/{t.id}",
+        summary="agent summary",
+        ref_files=None,
+        file_map={"a.txt"},
+        settings=ctx.settings,
+        spec="Change the CSS.",
+        current_feedback=None,
+    )
+
+    assert result.action == "return"
+    assert result.outcome is not None
+    assert result.outcome.next_state is State.BLOCKED
+    assert "stray-file gate" in result.outcome.note
+    assert "unrelated_tool.py" in result.outcome.note
+
+
+# --- natural-deliverable helpers (pure) ---------------------------------
+
+
+def test_test_stem_extracts_feature():
+    from robotsix_mill.stages.implement import validation as validation_mod
+
+    assert (
+        validation_mod._test_stem("test-check-reusable-input-staleness.py")
+        == "check-reusable-input-staleness"
+    )
+    assert (
+        validation_mod._test_stem("reusable_staleness_test.py") == "reusable_staleness"
+    )
+    assert validation_mod._test_stem("test_self_secret_scan.py") == "self_secret_scan"
+    assert validation_mod._test_stem("test.py") == ""
+    assert validation_mod._test_stem("plain_name.py") == "plain_name"
+
+
+def test_name_features_ticket_token_rules():
+    from robotsix_mill.stages.implement import validation as validation_mod
+
+    # one long token, or two short ones, spotted in title/body → True
+    assert validation_mod._name_features_ticket(
+        "Add a CI guard flagging reusable python-ci inputs",
+        "mirroring the existing scripts/check_workflow_rules.py pattern",
+        "check-reusable-input-staleness",
+    )
+    # substring matching ("scan" inside "scanner", singular/plural)
+    assert validation_mod._name_features_ticket(
+        "Run a secret scanner on this repo's own tree in CI",
+        "blocking step",
+        "self-secret-scan",
+    )
+    # a single over-generic short token proves nothing
+    assert not validation_mod._name_features_ticket("Add feature", "add a.txt", "stray")
+    # a long token the ticket never names proves nothing either
+    assert not validation_mod._name_features_ticket(
+        "Fix button color", "change css", "unrelated-tool"
+    )
+
+
+def test_pytest_python_files_reads_repo_config(tmp_path):
+    from robotsix_mill.stages.implement import validation as validation_mod
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    # pyproject.toml [tool.pytest.ini_options]
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npython_files = "test-*.py"\n',
+        encoding="utf-8",
+    )
+    assert validation_mod._pytest_python_files(repo) == ("test-*.py",)
+    # no python_files key → pytest's built-in defaults
+    (repo / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\ntestpaths = ['tests']\n", encoding="utf-8"
+    )
+    assert validation_mod._pytest_python_files(repo) == ("test_*.py", "*_test.py")
+    # INI fallback: pytest.ini [pytest]
+    (repo / "pyproject.toml").unlink()
+    (repo / "pytest.ini").write_text(
+        "[pytest]\npython_files = test-*.py\n", encoding="utf-8"
+    )
+    assert validation_mod._pytest_python_files(repo) == ("test-*.py",)
+    # no config at all → defaults
+    (repo / "pytest.ini").unlink()
+    assert validation_mod._pytest_python_files(repo) == ("test_*.py", "*_test.py")

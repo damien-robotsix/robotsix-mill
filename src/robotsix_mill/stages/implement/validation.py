@@ -6,8 +6,12 @@ The prerequisite gate and baseline check live in :mod:`.validation_baseline`
 
 from __future__ import annotations
 
+import configparser
+import fnmatch
+import posixpath
 import re
 import subprocess
+import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -127,6 +131,208 @@ _STRAY_ROOT_ODD_NAMES: frozenset[str] = frozenset({"none"})
 # Upper bound for reading an added file to screen it for the envelope:
 # state blobs are a few KB; nothing larger needs the scan.
 _STRAY_CONTENT_SCAN_MAX_BYTES = 64 * 1024
+
+
+# --- natural-deliverable auto-accept (stray-file gate) --------------------
+# The gate exists to catch leaked mill state and unrelated junk, not the
+# ticket's own work — but it twice refused files that WERE the ticket's
+# deliverables (robotsix-github-workflows 2d27: a script the spec
+# explicitly prescribed, "mirroring the existing
+# scripts/check_workflow_rules.py pattern"; 461c: a test companion the
+# repo's pytest config auto-discovers) and stranded the tickets in BLOCKED
+# until a human folded the files into scope.  When an added file beyond
+# the extracted scope is obviously the ticket's own deliverable, the gate
+# auto-accepts it as in-scope (step-event notice, no blocked transition)
+# and CI/review gates correctness as usual.  Two deterministic categories,
+# both still swept by the envelope backstop below:
+#
+# - a pytest-discovered test companion whose name derives from a feature
+#   named in the ticket title/body;
+# - a non-test deliverable whose stem names the ticket's words AND whose
+#   directory is cited by a sibling path in the spec body (the "mirroring
+#   the existing scripts/check_workflow_rules.py pattern" shape).
+
+# A stem token of this length alone (found in the ticket title/body text)
+# is specific enough to tie an added file's name to the ticket; shorter
+# tokens must co-occur before they prove anything.
+_NATURAL_TOKEN_LONG = 6
+_NATURAL_TOKEN_MIN = 3
+_NATURAL_TOKEN_SHORT_COUNT = 2
+
+# Token delimiter for a deliverable stem (``check-reusable-input-
+# staleness`` → ``check`` / ``reusable`` / ``input`` / ``staleness``).
+_STEM_TOKEN_RE = re.compile(r"[^A-Za-z0-9]+")
+
+# The spec-cited sibling-path shape: a relative path with a directory
+# component and an extension (``scripts/check_workflow_rules.py``).  The
+# ``(?<![\w/])`` guard keeps ``xscripts/foo.py`` from being read as a
+# citation of ``scripts/foo.py``.
+_SPEC_SIBLING_PATH_RE = re.compile(
+    r"(?<![\w/])((?:[\w.-]+/)+[\w.-]+\.[A-Za-z0-9]{1,8})\b"
+)
+
+# pytest's built-in ``python_files`` globs, used when the repo's own
+# pytest config (``pyproject.toml`` / ``pytest.ini`` / ``tox.ini`` /
+# ``setup.cfg``) does not set ``python_files``.  Deliberately NOT the
+# hyphenated ``test-*.py``: that convention only works when the repo's
+# config declares it (auto-accepting a file pytest would never run would
+# let it skip the test gate entirely).
+_PYTEST_DEFAULT_PYTHON_FILES: tuple[str, ...] = ("test_*.py", "*_test.py")
+
+
+def _pytest_python_files(repo_dir: Path) -> tuple[str, ...]:
+    """The repo's pytest ``python_files`` globs, or pytest's defaults.
+
+    Reads ``python_files`` from the first pytest config found:
+    ``[tool.pytest.ini_options]`` in ``pyproject.toml`` (TOML), else
+    ``[pytest]`` / ``[tool:pytest]`` in ``pytest.ini`` / ``tox.ini`` /
+    ``setup.cfg`` (INI).  Falls back to pytest's built-in ``test_*.py``
+    and ``*_test.py`` when no config sets it.  Best-effort: a parse
+    failure yields the defaults — the gate must never crash on a repo's
+    config shape.
+    """
+    pyproject = repo_dir / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            ini = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            value = (
+                ini.get("tool", {})
+                .get("pytest", {})
+                .get("ini_options", {})
+                .get("python_files")
+            )
+        except Exception:
+            value = None
+        if isinstance(value, str):
+            return tuple(value.split())
+        if isinstance(value, list):
+            return tuple(str(v).strip() for v in value if str(v).strip())
+    for ini_name in ("pytest.ini", "tox.ini", "setup.cfg"):
+        path = repo_dir / ini_name
+        if not path.is_file():
+            continue
+        try:
+            parser = configparser.ConfigParser()
+            parser.read(path, encoding="utf-8")
+        except Exception as exc:
+            log.warning(
+                "stray-file gate: could not parse pytest config %s (using "
+                "defaults): %s",
+                ini_name,
+                exc,
+            )
+            continue
+        for section in ("pytest", "tool:pytest"):
+            if parser.has_option(section, "python_files"):
+                return tuple(parser.get(section, "python_files").split())
+    return _PYTEST_DEFAULT_PYTHON_FILES
+
+
+def _test_stem(name: str) -> str:
+    """The feature stem of a pytest-discoverable test filename.
+
+    ``test-check-reusable-input-staleness.py`` →
+    ``check-reusable-input-staleness``; ``reusable_input_staleness_test.py``
+    → ``reusable_input_staleness``; ``test.py`` → ``""`` (no feature).  A
+    non-test name is returned unchanged; the token check then decides.
+    """
+    body = name.removesuffix(".py")
+    if body == "test":
+        return ""
+    for prefix in ("test_", "test-"):
+        if body.startswith(prefix) and len(body) > len(prefix):
+            return body[len(prefix) :]
+    if body.startswith("test") and len(body) > 4:
+        return body[4:]
+    if body.endswith("_test") and len(body) > 5:
+        return body[:-5]
+    return body
+
+
+def _name_features_ticket(title: str, spec: str, stem: str) -> bool:
+    """True when *stem*'s tokens are named in the ticket title/body.
+
+    Deterministic proxy for "the file's name derives from a feature named
+    in the ticket title/body": split the stem into tokens and require
+    either one long token (>= :data:`_NATURAL_TOKEN_LONG` chars) or at
+    least :data:`_NATURAL_TOKEN_SHORT_COUNT` shorter ones (each >=
+    :data:`_NATURAL_TOKEN_MIN` chars) to appear in the lowercased
+    ``title + spec`` text.  Substring matching (not word-boundary) so
+    singular/plural and derivational variants count ("input" in "inputs",
+    "scan" in "scanner").
+    """
+    if not stem:
+        return False
+    tokens = [t for t in _STEM_TOKEN_RE.split(stem) if len(t) >= _NATURAL_TOKEN_MIN]
+    if not tokens:
+        return False
+    haystack = f"{title} {spec}".lower()
+    present = [t for t in dict.fromkeys(tokens) if t in haystack]
+    if not present:
+        return False
+    return any(len(t) >= _NATURAL_TOKEN_LONG for t in present) or (
+        len(present) >= _NATURAL_TOKEN_SHORT_COUNT
+    )
+
+
+def _is_test_companion(
+    pytest_files: tuple[str, ...], title: str, spec: str, path: str
+) -> bool:
+    """True when *path* is a pytest-discovered test companion of the ticket.
+
+    The file must (a) match a ``python_files`` glob the repo's own pytest
+    config auto-discovers and (b) derive its name from a feature named in
+    the ticket title/body — the ``test-<feature>.py`` /
+    ``<feature>_test.py`` sibling an implementer naturally adds beside the
+    deliverable.  The name check keeps this from blessing an arbitrary
+    pytest-discoverable file.
+    """
+    name = path.rsplit("/", 1)[-1]
+    if not name.endswith(".py"):
+        return False
+    if not any(fnmatch.fnmatch(name, pat) for pat in pytest_files):
+        return False
+    return _name_features_ticket(title, spec, _test_stem(name))
+
+
+def _is_spec_prescribed_deliverable(title: str, spec: str, path: str) -> bool:
+    """True when the ticket *spec* prescribes *path* without naming it exactly.
+
+    Deterministic proxy for "the primary deliverable the ticket body
+    itself prescribes or describes": the spec must cite a SIBLING file in
+    the added file's directory (2d27's spec anchored the new
+    ``scripts/check_reusable_input_staleness.py`` by "mirroring the
+    existing scripts/check_workflow_rules.py pattern"), and the added
+    file's stem must feature tokens named in the ticket title/body.  The
+    sibling citation is the anchor that keeps this from blessing an
+    arbitrary file — the ticket must point at the file's directory.
+    """
+    if not spec or "/" not in path:
+        return False
+    target_dir = posixpath.dirname(path)
+    if not target_dir:
+        return False
+    cited_dirs = {posixpath.dirname(m) for m in _SPEC_SIBLING_PATH_RE.findall(spec)}
+    if target_dir not in cited_dirs:
+        return False
+    stem = path.rsplit("/", 1)[-1].removesuffix(".py")
+    return _name_features_ticket(title, spec, stem)
+
+
+def _is_natural_deliverable(
+    pytest_files: tuple[str, ...], title: str, spec: str, path: str
+) -> bool:
+    """True when *path* is obviously the ticket's own deliverable.
+
+    Either a pytest-discovered test companion named after a ticket
+    feature, or a non-test deliverable the ticket body prescribes or
+    describes.  Runs inside the stray-file gate for files beyond the
+    extracted scope; the envelope backstop still sweeps them, so a leaked
+    state blob can never ride in as a "deliverable".
+    """
+    return _is_test_companion(pytest_files, title, spec, path) or (
+        _is_spec_prescribed_deliverable(title, spec, path)
+    )
 
 
 # --- operator resolution of a prior scope-triage ESCALATE ---
@@ -764,12 +970,33 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
         # and must not count as strays here either.
         vendored = set(_vendored_dep_roots(repo_dir, added, target))
 
+        # Natural deliverables: files beyond the extracted scope that are
+        # obviously the ticket's own work — a pytest-discovered test
+        # companion named after a ticket feature, or a non-test deliverable
+        # the ticket body prescribes/describes (see
+        # ``_is_natural_deliverable``).  Auto-accepted as in-scope: they
+        # neither BLOCK nor reach the scope-triage LLM.  They are still
+        # swept by the envelope backstop below, so a leaked state blob can
+        # never ride in as a "deliverable".
+        pytest_files = _pytest_python_files(repo_dir)
+        title = str(getattr(ticket, "title", "") or "")
+        natural = [
+            f
+            for f in added
+            if f not in vendored
+            and not _is_scope_covered(f)
+            and not _is_allowed(f)
+            and not cls._is_cleanup_owned_file(repo_dir, f)
+            and _is_natural_deliverable(pytest_files, title, spec, f)
+        ]
+        natural_set = set(natural)
         strays = [
             f
             for f in added
             if f not in vendored
             and not _is_allowed(f)
             and not cls._is_cleanup_owned_file(repo_dir, f)
+            and f not in natural_set
         ]
 
         # Backstop sweep over the added set: a file whose content carries
@@ -794,6 +1021,31 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
             | {f for f in strays if cls._is_root_odd_named(repo_dir, f)}
         )
         blocked = [f for f in strays if f not in to_delete]
+
+        # The paths the gate clears — deleted state files and auto-accepted
+        # deliverables — are no longer out-of-scope: drop them so the
+        # downstream flood guard / scope-triage LLM never sees a path that
+        # no longer exists or was already folded into scope by this gate.
+        deleted_set = set(to_delete)
+        natural_kept = [f for f in natural if f not in deleted_set]
+        deferred = deleted_set | set(natural_kept)
+        out_of_scope[:] = [f for f in out_of_scope if f not in deferred]
+
+        if natural_kept:
+            ctx.service.add_step_event(
+                ticket.id,
+                "stray-file gate: auto-accepted as in-scope "
+                f"{len(natural_kept)} natural deliverable(s): "
+                + ", ".join(f"`{p}`" for p in sorted(natural_kept))
+                + " — CI/review gates them as usual",
+            )
+            log.info(
+                "%s: stray-file gate auto-accepted %d natural deliverable(s): %s",
+                ticket.id,
+                len(natural_kept),
+                ", ".join(sorted(natural_kept)),
+            )
+
         if not to_delete and not blocked:
             return None
 
@@ -831,12 +1083,6 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
                 + ", ".join(f"`{p}`" for p in leftovers)
                 + " — blocking for human review",
             )
-
-        # The deleted paths are no longer part of the diff: drop them from
-        # out_of_scope so the downstream flood guard / scope-triage only
-        # see files that still exist.
-        deleted_set = set(to_delete)
-        out_of_scope[:] = [f for f in out_of_scope if f not in deleted_set]
 
         if blocked:
             sample = sorted(blocked)[:_FLOOD_SAMPLE_SIZE]
