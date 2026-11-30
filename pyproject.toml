@@ -110,18 +110,18 @@ exclude-newer-package = { pypdf = "2026-10-29T00:00:00Z", certifi = "2026-10-21T
 # Keep it >= 0.3.2 in step with the robotsix-llmio pin below: that release
 # renamed `_compute_backoff` to the public `compute_backoff`, and only
 # llmio 13a53e48 onward imports the new name.
-override-dependencies = ["robotsix-http @ git+https://github.com/damien-robotsix/robotsix-http.git@cdfd4d1c42679fef73081439562872792e202dc4"]
+override-dependencies = ["robotsix-http @ git+https://github.com/damien-robotsix/robotsix-http.git@7a75566f9a18168fe310f25e9b385bc98d99348e"]
 
 [tool.uv.sources]
-robotsix-llmio = { git = "https://github.com/damien-robotsix/robotsix-llmio.git", rev = "d10ce1479ab4f96d07f23d554f0b4ae68a63bb49" }
-robotsix-board = { git = "https://github.com/damien-robotsix/robotsix-board.git", rev = "081d680271dfd88f178f09077869eb4dcc1c9c78" }
-robotsix-modules = { git = "https://github.com/damien-robotsix/robotsix-modules.git", rev = "d916d1c14198dd00bb136605224177289c73352c" }
-robotsix-config = { git = "https://github.com/damien-robotsix/robotsix-config", rev = "0f2e484b59eb306b54ba25fc8bddb5a3e3ad2535" }
-robotsix-github-auth = { git = "https://github.com/damien-robotsix/robotsix-github-auth.git", rev = "22c61e5e0e090b56d4af990c871711aae18ab2be" }
+robotsix-llmio = { git = "https://github.com/damien-robotsix/robotsix-llmio.git", rev = "66ca8924ec663567e69ff0333e5ca517242f8e53" }
+robotsix-board = { git = "https://github.com/damien-robotsix/robotsix-board.git", rev = "3c128bb4867e7edeff470570e2917569f705c09f" }
+robotsix-modules = { git = "https://github.com/damien-robotsix/robotsix-modules.git", rev = "fb05f738ba457a63354f810e2ca82df73e7bd24f" }
+robotsix-config = { git = "https://github.com/damien-robotsix/robotsix-config", rev = "0fb376277c0e42106f58bcf15cdf43b455d8389d" }
+robotsix-github-auth = { git = "https://github.com/damien-robotsix/robotsix-github-auth.git", rev = "ec8a0504ac4fcecb60452a1cc5411bbe995e7f15" }
 # Direct dependency pin — must stay in lockstep with the transitive
 # override-dependencies rev above (robotsix-github-auth / robotsix-llmio pin
 # robotsix-http to ancestor revs; the override unifies them on cdfd4d1c).
-robotsix-http = { git = "https://github.com/damien-robotsix/robotsix-http.git", rev = "cdfd4d1c42679fef73081439562872792e202dc4" }
+robotsix-http = { git = "https://github.com/damien-robotsix/robotsix-http.git", rev = "7a75566f9a18168fe310f25e9b385bc98d99348e" }
 
 [project.scripts]
 robotsix-mill = "robotsix_mill.cli:main"
