@@ -59,7 +59,7 @@ whose head branch does *not* start with the branch prefix (e.g. a human
 
 - Foreign PRs whose head branch starts with one of
   `orphaned_pr_check.foreign_ignore_branch_prefixes` (default
-  `dependabot/`, `renovate/`, `release-please--`, `pin-bump/`, `bump/`,
+  `dependabot/`, `release-please--`, `pin-bump/`, `bump/`,
   `deps/`) are **ignored outright** — no ticket is filed and they do not
   consume the per-pass caps. Those PRs are owned by other automation
   (the weekly repo-hygiene periodic merges dependency and pin bumps, the
@@ -159,7 +159,6 @@ periodic:
     track_foreign_prs: false        # also file tracking tickets for non-mill PRs (never closes them)
     foreign_ignore_branch_prefixes: # foreign PRs owned by other automation — never tracked
       - dependabot/
-      - renovate/
       - release-please--
       - pin-bump/
       - bump/
