@@ -748,6 +748,82 @@ class TestCheckUpstreamCiBreakage:
         assert "deadbeef" in result
 
 
+class TestTargetHeadGreen:
+    """Tests for target_head_green (green-at-origin/main short-circuit that
+    lets an out-of-scope ci-fix ticket close instead of parking behind a
+    stale fix ticket)."""
+
+    def test_green_returns_true_with_check_names(self, monkeypatch):
+        from robotsix_mill.config import Settings
+        from robotsix_mill.stages.ci_fix_helpers import target_head_green
+
+        monkeypatch.setattr(
+            "robotsix_mill.scm.vcs.git_ops.remote_branch_sha",
+            lambda repo, branch: "abc123def456",
+        )
+        monkeypatch.setattr(
+            "robotsix_mill.scm.forge.get_forge",
+            lambda s, repo_config: _FakeForge(
+                commit_ci_conclusion={"conclusion": "success", "failing": []},
+                workflow_runs=[{"head_sha": "abc123def456"}],
+            ),
+        )
+
+        ok, evidence = target_head_green(
+            Settings(), None, "/fake/repo", [{"name": "ruff"}], target="main"
+        )
+        assert ok is True
+        assert "green" in evidence
+        assert "ruff" in evidence
+
+    def test_red_returns_false(self, monkeypatch):
+        from robotsix_mill.config import Settings
+        from robotsix_mill.stages.ci_fix_helpers import target_head_green
+
+        monkeypatch.setattr(
+            "robotsix_mill.scm.vcs.git_ops.remote_branch_sha",
+            lambda repo, branch: "abc123def456",
+        )
+        monkeypatch.setattr(
+            "robotsix_mill.scm.forge.get_forge",
+            lambda s, repo_config: _FakeForge(
+                commit_ci_conclusion={
+                    "conclusion": "failure",
+                    "failing": [{"name": "ruff"}],
+                },
+                workflow_runs=[{"head_sha": "abc123def456"}],
+            ),
+        )
+
+        ok, _ = target_head_green(
+            Settings(), None, "/fake/repo", [{"name": "ruff"}], target="main"
+        )
+        assert ok is False
+
+    def test_unresolvable_head_returns_false(self, monkeypatch):
+        """A target head that cannot be resolved must NOT read as green —
+        a caller only closes a ticket as no-change on solid evidence."""
+        from robotsix_mill.config import Settings
+        from robotsix_mill.stages.ci_fix_helpers import target_head_green
+
+        monkeypatch.setattr(
+            "robotsix_mill.scm.vcs.git_ops.remote_branch_sha",
+            lambda repo, branch: None,
+        )
+        monkeypatch.setattr(
+            "robotsix_mill.scm.forge.get_forge",
+            lambda s, repo_config: _FakeForge(
+                commit_ci_conclusion={"conclusion": "success", "failing": []},
+                workflow_runs=[],
+            ),
+        )
+
+        ok, _ = target_head_green(
+            Settings(), None, "/fake/repo", [{"name": "ruff"}], target="main"
+        )
+        assert ok is False
+
+
 # --- fake forge for _check_upstream_ci_breakage tests ---
 
 

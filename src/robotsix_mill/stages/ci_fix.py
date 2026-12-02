@@ -96,6 +96,7 @@ from .ci_fix_helpers import (
     confirm_failure_on_target,
     extract_advisory_ids,
     is_environment_drift_attribution,
+    target_head_green,
 )
 from .ci_infra_block import (
     INFRA_ACCOUNT_BLOCKED,
@@ -2172,6 +2173,7 @@ class CIFixStage(Stage):
         head_sha: str,
         out_of_scope_alerts: list[dict[str, Any]],
         repo_dir: str = "",
+        failing: list[dict[str, Any]] | None = None,
     ) -> Outcome:
         """Spawn or reuse a dependency-fix ticket for the out-of-scope failure.
 
@@ -2342,6 +2344,21 @@ class CIFixStage(Stage):
         )
         if existing_fix_id:
             _enrich_reused_fix_spec(ctx, existing_fix_id, remediation, ticket)
+
+        # When the failing check is already GREEN at origin/main HEAD, the
+        # fix has landed on main — parking behind a fix ticket (or re-driving
+        # a stale BLOCKED one stuck on an "unverified already fixed" loop)
+        # would leave the parked chain blocked forever.  Close this ticket as
+        # no-change-needed and, when an existing fix ticket is being reused,
+        # close it too so every parked ticket auto-resumes and ci-auto-close
+        # finishes the chain
+        # (ci-fix-out-of-scope-parks-behind-stale-blocked-fix).
+        green_outcome = self._close_when_fix_already_on_main(
+            ticket, ctx, existing_fix_id, failing, repo_dir
+        )
+        if green_outcome is not None:
+            return green_outcome
+
         outcome = dependency_fix.spawn_dependency_fix(
             ticket,
             ctx,
@@ -2367,6 +2384,78 @@ class CIFixStage(Stage):
         _write_counter(refresh_path, 0)
 
         return outcome
+
+    def _close_when_fix_already_on_main(
+        self,
+        ticket: Ticket,
+        ctx: StageContext,
+        existing_fix_id: str | None,
+        failing: list[dict[str, Any]] | None,
+        repo_dir: str,
+    ) -> Outcome | None:
+        """Return a DONE no-change outcome when the check is green at main.
+
+        The OUT_OF_SCOPE verdict this pass is about to park on may be stale:
+        the fix a parked chain is waiting on could have already merged on
+        main while the fix ticket itself stayed BLOCKED on an "unverified
+        already fixed" loop.  Consult the failing check's CURRENT status at
+        ``origin/main`` HEAD (host-side forge) and, when it is green, close
+        this ticket as no-change-needed and close the reused fix ticket (if
+        any) so its parked chain auto-resumes instead of waiting forever.
+
+        Returns ``None`` (proceed to park) when there is no positive green
+        signal — the failing-check list is absent, the target head is
+        red/pending/unresolvable, or the consultation fails — so a ticket is
+        only closed as no-change on solid evidence.
+        """
+        if not failing or not repo_dir:
+            return None
+        try:
+            target = target_branch_for(ctx.settings, ctx.repo_config)
+            green, evidence = target_head_green(
+                ctx.settings,
+                ctx.repo_config,
+                repo_dir,
+                failing,
+                target=target,
+            )
+        except Exception:
+            log.exception(
+                "%s: origin/main green-check consultation failed — proceeding to park",
+                ticket.id,
+            )
+            return None
+        if not green:
+            return None
+
+        if existing_fix_id:
+            try:
+                # mark_done (not transition) is the escape hatch that allows a
+                # BLOCKED ticket to be force-closed and fires its unblocks
+                # edges, so the parked chain auto-resumes.
+                ctx.service.mark_done(
+                    existing_fix_id,
+                    note=(
+                        "no change needed — the failing check is already green "
+                        f"at origin/main HEAD ({evidence}); fix resolved on "
+                        "main. Closing to unblock the parked chain."
+                    ),
+                )
+            except Exception:
+                log.warning(
+                    "%s: failed to close stale fix ticket %s",
+                    ticket.id,
+                    existing_fix_id,
+                    exc_info=True,
+                )
+        ctx.service.set_depends_on(ticket.id, [])
+        return Outcome(
+            State.DONE,
+            "no change needed — the failing check is already green at "
+            f"origin/main HEAD ({evidence}); the fix is on main. Routing the "
+            "parked chain to ci-auto-close instead of parking behind a stale "
+            "fix ticket.",
+        )
 
     def _handle_out_of_scope(
         self,
@@ -2444,6 +2533,7 @@ class CIFixStage(Stage):
             head_sha,
             out_of_scope_alerts,
             repo_dir,
+            failing,
         )
 
     def _verify_env_drift_on_target(
