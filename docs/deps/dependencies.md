@@ -98,7 +98,8 @@ can never land silently on `main`.
   GitHub network access to re-resolve the git deps — making it less
   deterministic than the self-contained scheduled workflow above. This
   option is historical only: the Renovate bot is not installed on this
-  repo, so `renovate.json` is dormant and never runs.
+  repo, and the dormant `renovate.json` was removed (Dependabot is the
+  sole dependency updater).
 
 ## CI-monitor heuristic
 

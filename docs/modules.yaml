@@ -637,7 +637,6 @@ modules:
       - pyproject.toml
       - uv.lock
       - .pre-commit-config.yaml
-      - renovate.json
       - .github/**/*
       - .jscpd.json
       - lychee.toml

@@ -425,9 +425,10 @@ action or reusable-workflow ref moves (recent merged examples:
 astral-sh/setup-uv, hadolint, the codeql-action group), while its `uv` and
 `docker` ecosystems only submit the dependency graph
 (`open-pull-requests-limit: 0`; they open no version-update PRs).
-`renovate.json` is **dormant**, not the active updater: the Renovate bot is
-not installed on this repo, so there are no Renovate-authored PRs and no
-Dependency Dashboard issue. Patch/minor/digest updates are auto-merged
+`renovate.json` was **removed**: the Renovate bot is not
+installed on this repo, so there are no Renovate-authored PRs and no
+Dependency Dashboard issue, and the dormant config was deleted so it can
+never re-enable CI-bypassing auto-merge. Patch/minor/digest updates are auto-merged
 **only** for `dependabot[bot]` PRs, by
 `.github/workflows/dependabot-auto-merge.yml`, which delegates to the shared
 `robotsix-github-workflows/dependabot-auto-merge.yml@e33f19f` once CI is

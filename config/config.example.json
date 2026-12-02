@@ -232,7 +232,6 @@
         "orphaned_pr_dry_run": true,
         "orphaned_pr_foreign_ignore_branch_prefixes": [
             "dependabot/",
-            "renovate/",
             "release-please--",
             "pin-bump/",
             "bump/",
