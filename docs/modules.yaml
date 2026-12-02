@@ -284,6 +284,7 @@ modules:
       - src/robotsix_mill/stages/implement/validation.py
       - src/robotsix_mill/stages/implement/validation_baseline.py
       - src/robotsix_mill/stages/implement/validation_cleanup.py
+      - src/robotsix_mill/stages/implement/validation_scope_escalation.py
       - src/robotsix_mill/stages/implement/implementation_logic.py
       - src/robotsix_mill/stages/implement/budget_cap_autosplit.py
       - src/robotsix_mill/stages/implement/_no_change.py
