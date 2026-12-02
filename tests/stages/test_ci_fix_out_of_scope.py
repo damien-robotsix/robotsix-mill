@@ -1542,3 +1542,155 @@ def test_out_of_scope_env_drift_unconfirmed_on_target_is_suppressed(
     notes = " ".join(e.note or "" for e in ctx.service.history(t.id) if e.note)
     assert "overrode OUT_OF_SCOPE" in notes
     assert "ci / Tests" in notes
+
+
+# ---------------------------------------------------------------------------
+# Green-at-origin/main short-circuit: close instead of parking behind a stale
+# fix ticket (ci-fix-out-of-scope-parks-behind-stale-blocked-fix)
+# ---------------------------------------------------------------------------
+
+
+def _target_forge(monkeypatch, *, conclusion="failure", check="CodeQL"):
+    """Wire the forge seams for an OUT_OF_SCOPE run plus a consultable
+    origin/main HEAD: *check_status* reports the PR's failing *check*, and
+    ``commit_ci_conclusion`` on the target-branch head reports *conclusion*
+    for it — ``success`` when the fix has already landed on main, ``failure``
+    when it is still genuinely red."""
+    _oos_forge(monkeypatch, alert_paths=("src/untouched.py",))
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "check_status",
+        lambda self, *, source_branch, require_checks=False: {
+            "conclusion": "failure",
+            "failing": [
+                {
+                    "name": check,
+                    "summary": "alert",
+                    "text": None,
+                    "annotations": [],
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "list_workflow_runs",
+        lambda self, *, branch=None, head_sha=None: [{"head_sha": "mainabc"}],
+    )
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "commit_ci_conclusion",
+        lambda self, *, sha: {
+            "conclusion": conclusion,
+            "failing": [{"name": check}] if conclusion == "failure" else [],
+            "pending": [],
+        },
+    )
+
+
+def test_out_of_scope_check_green_on_main_closes_no_park(tmp_path, monkeypatch):
+    """OUT_OF_SCOPE with the failing check already GREEN at origin/main HEAD
+    closes the ticket as no-change instead of parking behind a fix ticket —
+    the fix has landed on main, so there is nothing left to wait on."""
+    ctx = _gh(tmp_path)
+    _target_forge(monkeypatch, conclusion="success")
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.run_ci_fix_agent",
+        lambda **k: _oos_result(),
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.push_with_lease",
+        lambda *a, **k: None,
+    )
+
+    t = _fixing_ci(ctx)
+    _setup_repo(ctx, t)
+
+    out = CIFixStage().run(t, ctx)
+    assert out.next_state is State.DONE
+    assert "already green at origin/main HEAD" in (out.note or "")
+    # No fix ticket was spawned and the ticket is not parked (no depends_on).
+    assert ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY) == []
+    assert json.loads(ctx.service.get(t.id).depends_on or "[]") == []
+
+
+def test_out_of_scope_green_on_main_closes_stale_fix_and_unblocks_chain(
+    tmp_path, monkeypatch
+):
+    """A stale BLOCKED fix ticket for the same fingerprint is closed DONE by
+    a later pass that finds the check green at origin/main, so the parked
+    chain auto-resumes instead of parking forever behind the stuck anchor."""
+    ctx = _gh(tmp_path)
+    _target_forge(monkeypatch, conclusion="failure")
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix._check_upstream_ci_breakage",
+        lambda *a, **k: None,
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.run_ci_fix_agent",
+        lambda **k: _oos_result(),
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.push_with_lease",
+        lambda *a, **k: None,
+    )
+
+    # Pass 1: main still red -> the source ticket parks on a shared fix ticket.
+    t1 = _fixing_ci(ctx)
+    _setup_repo(ctx, t1)
+    out1 = CIFixStage().run(t1, ctx)
+    assert out1.next_state is State.BLOCKED
+    fixes = ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)
+    assert len(fixes) == 1
+    fix = fixes[0]
+    assert json.loads(ctx.service.get(fix.id).unblocks or "[]") == [t1.id]
+
+    # The fix ticket is stuck BLOCKED (e.g. implement's 'unverified already
+    # fixed' loop) even though main now carries the fix.
+    ctx.service.transition(fix.id, State.BLOCKED, note="unverified already fixed")
+
+    # Pass 2: main is green -> the stale fix is closed DONE (auto-unblocking
+    # t1) and the second source ticket closes instead of parking/re-driving.
+    _target_forge(monkeypatch, conclusion="success")
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.run_ci_fix_agent",
+        lambda **k: _oos_result(),
+    )
+    t2 = _fixing_ci(ctx)
+    _setup_repo(ctx, t2)
+    out2 = CIFixStage().run(t2, ctx)
+    assert out2.next_state is State.DONE
+    assert "already green at origin/main HEAD" in (out2.note or "")
+
+    # No new fix spawned; the stale one is DONE and the parked chain resumed.
+    fixes = ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)
+    assert len(fixes) == 1
+    assert ctx.service.get(fix.id).state is State.DONE
+    assert ctx.service.get(t1.id).state is not State.BLOCKED
+
+
+def test_out_of_scope_target_red_still_parks(tmp_path, monkeypatch):
+    """When the failing check is still RED at origin/main HEAD the green
+    short-circuit does NOT fire — the ticket parks on the fix ticket as
+    before (a genuine environment-wide failure needs the fix)."""
+    ctx = _gh(tmp_path)
+    _target_forge(monkeypatch, conclusion="failure")
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix._check_upstream_ci_breakage",
+        lambda *a, **k: None,
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.run_ci_fix_agent",
+        lambda **k: _oos_result(),
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.push_with_lease",
+        lambda *a, **k: None,
+    )
+
+    t = _fixing_ci(ctx)
+    _setup_repo(ctx, t)
+
+    out = CIFixStage().run(t, ctx)
+    assert out.next_state is State.BLOCKED
+    assert len(ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)) == 1
