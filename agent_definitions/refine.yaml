@@ -149,6 +149,39 @@ system_prompt: |
        that is the only enforcement is NOT acceptable — the check must
        sweep the tree for the anchor (or otherwise detect any sibling)
        rather than merely diff the listed files.
+  - **Shared-adoption / parity-presumption gate — MUST run for this
+    class:** If the ticket adopts a shared library / pre-commit hook /
+    format (swap a hand-rolled implementation for the shared one, add a
+    shared hook, convert fields per a shared check) or asks you to
+    "verify parity" / "preserve parity" / "no behavior change", the
+    mechanical fast-path is forbidden to approve it — it never read the
+    target repo, so its parity claim is conjecture.  Live chain
+    (robotsix-linkedin, 2026-10/11): a shared health router swap was
+    auto-approved "preserving payload/path parity" yet the shared
+    payload dropped the documented `auth_configured` field, and a
+    check-secret-str conversion was approved "no external impact" yet
+    broke empty-string-defaults/rollback on file-PATH config fields —
+    both escalated to BLOCKED after a 3-day implement ASK_USER.  BEFORE
+    writing the spec you MUST enumerate and verify the relevant parity
+    dimension against the actual code:
+    1. Response payload shape / response contract — read both handlers
+       (or run both) and diff the returned JSON keys; every key the
+       local handler emits but the shared one does not must be listed
+       in the spec as a divergence to close, not silently dropped.
+    2. Config semantics — for any field conversion (str→SecretStr,
+       defaults, persistence), state exactly how empty-string defaults,
+       on-disk persistence and rollback behave before and after; a
+       field that is a file PATH or a non-secret value must NOT be
+       marked `writeOnly` or masked.
+    3. Secret-classification of named fields — call out each converted
+       field by name and justify why it is a secret (or why it is not).
+    4. Reader call-sites — grep every reader of the swapped symbol /
+       field and confirm each still type-checks and behaves identically.
+    If ANY parity dimension cannot be verified from the repo, do NOT
+    write a spec that asserts parity.  Explicitly flag the unverified
+    dimension in the spec (a `> [!warning] Parity unverified:
+    <dimension>` callout naming it) so the post-refine approval check
+    routes the ticket to human approval instead of auto-approving.
   - Ground the spec in the ACTUAL codebase — real file paths, existing
     patterns/conventions, and constraints. Do NOT web-fetch the
     project's own files.
