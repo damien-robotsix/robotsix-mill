@@ -209,3 +209,101 @@ def _sync_check_gate_blocks(text: str) -> str | None:
     if marker is None:
         return None
     return None if _spec_evidences_discovery(text) else marker
+
+
+# ---------------------------------------------------------------------------
+# shared-adoption / parity-presumption gate
+# ---------------------------------------------------------------------------
+#
+# A draft whose scope is adopting a shared library / pre-commit hook /
+# format (swap a hand-rolled implementation for the shared one, add a
+# shared hook, convert fields per a shared check) — or that itself
+# demands a parity check — is the exact failure mode that twice ended in
+# a 3-day-BLOCKED implement ASK_USER (robotsix-linkedin, 2026-10/11).
+# The mechanical fast-path APPROVE asserts parity / "no behavior change"
+# / "no external impact" from a shallow reading, but it never reads the
+# target repo, so its claim is unverified: the shared health router swap
+# was approved as "preserving payload/path parity" yet the shared payload
+# dropped the documented ``auth_configured`` field, and the check-secret-
+# str hook conversion was approved "no external impact" yet broke
+# empty-string-defaults/rollback semantics on file-PATH config fields.
+# Such a draft MUST fall through to the full refine agent, whose prompt
+# rule (agent_definitions/refine.yaml) enumerates and verifies each
+# parity dimension before the spec can stand.
+
+# Class markers: the spec's scope is adopting a shared library / hook /
+# format.  Small, extensible list — no NLP generalisation (same
+# convention as the sync-check detectors above).
+_ADOPTION_CLASS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\buse (?:the )?shared\b", re.IGNORECASE),
+    re.compile(
+        r"\bshared\s+(?:\w+\s+){0,3}"
+        r"(?:router|lib(?:rary)?|helper|utility|implementation|"
+        r"function|class|module|component|hook|check)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\breplace\s+(?:the\s+)?hand-rolled\b", re.IGNORECASE),
+    re.compile(r"\bhand-rolled\b", re.IGNORECASE),
+    re.compile(r"\bpre-commit hook\b", re.IGNORECASE),
+    re.compile(r"\bcheck-secret-str\b", re.IGNORECASE),
+    re.compile(r"\badd(?:ing)?\s+(?:the\s+)?\S+\s+hook\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:adopt|adopting|migrat\w*\s+to)\s+"
+        r"(?:the\s+)?(?:shared|standard|new|this)\b",
+        re.IGNORECASE,
+    ),
+)
+
+# Parity-demand markers: the draft itself requires a parity check that
+# the fast-path cannot carry out (it never reads the code).
+_PARITY_DEMAND_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bverify(?:ing)?\s+[^\n]{0,80}\bparity\b", re.IGNORECASE),
+    re.compile(r"\bconfir\w*\s+[^\n]{0,80}\bparity\b", re.IGNORECASE),
+    re.compile(r"\bparity check\b", re.IGNORECASE),
+    re.compile(r"\bpayload\s*(?:/|and|&|,)\s*path\s+parity\b", re.IGNORECASE),
+)
+
+
+def _adoption_class_marker(text: str) -> str | None:
+    """Return the matched substring of the first shared-adoption class
+    pattern in *text*, or ``None``.
+
+    Pure function — used by the refine fast-path gate to decide whether
+    a draft adopts a shared library / hook / format rather than making a
+    standalone change.
+    """
+    for pattern in _ADOPTION_CLASS_PATTERNS:
+        m = pattern.search(text or "")
+        if m is not None:
+            return m.group(0)
+    return None
+
+
+def _parity_demand_marker(text: str) -> str | None:
+    """Return the matched substring of the first parity-demand pattern in
+    *text*, or ``None``.
+    """
+    for pattern in _PARITY_DEMAND_PATTERNS:
+        m = pattern.search(text or "")
+        if m is not None:
+            return m.group(0)
+    return None
+
+
+def _parity_gate_blocks(text: str) -> str | None:
+    """Return the matched marker when the refine fast-path must NOT
+    auto-approve *text*, else ``None``.
+
+    Blocks (a) a draft that itself demands a parity check, and (b) a
+    shared-adoption draft — where the fast-path APPROVE reason asserts
+    parity / "no behavior change" from a shallow reading that never
+    reads the target repo (live robotsix-linkedin incidents: shared
+    health router payload dropped ``auth_configured``; check-secret-str
+    conversion broke config empty-string/rollback semantics).  Falls
+    through to the full refine agent, whose prompt rule verifies each
+    parity dimension.
+    """
+    demand = _parity_demand_marker(text)
+    if demand is not None:
+        return demand
+    return _adoption_class_marker(text)
