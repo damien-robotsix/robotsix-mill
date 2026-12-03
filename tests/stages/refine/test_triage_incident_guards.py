@@ -563,3 +563,100 @@ def test_decision_sync_check_with_discovery_evidence_fast_paths(ctx_factory):
 
     assert outcome is not None
     assert "mechanical draft fast-path" in (outcome.note or "")
+
+
+# ===========================================================================
+# handle_triage_decision — shared-adoption / parity-presumption gate
+# ===========================================================================
+
+
+def test_parity_gate_blocks_shared_router_adoption_without_discovery():
+    """A draft swapping a hand-rolled endpoint for a shared router and
+    asserting payload/path parity blocks the fast-path — the fast-path
+    never reads the target repo, so its parity claim is unverified.  A
+    plain single-file change does not."""
+    sv = _spec_validation()
+    incident = (
+        "replace the hand-rolled GET /health with the shared "
+        "create_health_router(), first verifying the shared router's "
+        "response payload/path parity"
+    )
+    assert sv._parity_gate_blocks(incident) is not None
+    plain = "Add the foo_enabled flag to src/robotsix_mill/config/settings.py"
+    assert sv._parity_gate_blocks(plain) is None
+
+
+def test_parity_gate_blocks_shared_hook_adoption():
+    """A draft adopting a shared pre-commit hook / check blocks the
+    fast-path even without an explicit parity word in the draft — the
+    fast-path APPROVE asserts 'no external impact' from a shallow
+    reading (live check-secret-str incident)."""
+    sv = _spec_validation()
+    hook = (
+        "add the robotsix-standards check-secret-str pre-commit hook, "
+        "convert every flagged field str→SecretStr"
+    )
+    assert sv._parity_gate_blocks(hook) is not None
+
+
+def test_parity_gate_blocks_parity_check_demand():
+    """A draft that itself demands a parity check blocks the fast-path —
+    the fast-path cannot carry out the check."""
+    sv = _spec_validation()
+    assert sv._parity_gate_blocks("verify the health payload parity") is not None
+    assert sv._parity_gate_blocks("confirm response contract parity") is not None
+
+
+def test_decision_shared_adoption_falls_through_to_refine(ctx_factory):
+    """A shared-adoption draft asserting parity is NOT auto-approved by
+    the mechanical fast-path — it falls through to the full refine agent
+    (None), even for a deterministic source."""
+    ctx = ctx_factory()
+    draft = (
+        "replace the hand-rolled GET /health with the shared "
+        "create_health_router(), first verifying the shared router's "
+        "response payload/path parity"
+    )
+    t = _ticket(
+        ctx,
+        "use the shared health router",
+        draft,
+        source=SourceKind.AUDIT,
+    )
+    ws = ctx.service.workspace(t)
+
+    assert (
+        _triage.handle_triage_decision(
+            ctx,
+            t,
+            draft,
+            None,
+            ws,
+            ctx.settings,
+            _triage_result("REFINE", "shared adoption"),
+        )
+        is None
+    )
+
+
+def test_decision_non_adoption_draft_still_fast_paths(ctx_factory):
+    """A mechanical draft that is NOT shared-adoption and does not demand
+    parity still fast-path auto-approves on a deterministic source — the
+    parity gate only blocks adoption/parity-presumption drafts."""
+    ctx = ctx_factory()
+    draft = "Rename the `foo_enabled` flag to `enabled` in src/robotsix_mill/config/settings.py"
+    t = _ticket(ctx, "Rename a config flag", draft, source=SourceKind.AUDIT)
+    ws = ctx.service.workspace(t)
+
+    outcome = _triage.handle_triage_decision(
+        ctx,
+        t,
+        draft,
+        None,
+        ws,
+        ctx.settings,
+        _triage_result("REFINE", "rename flag"),
+    )
+
+    assert outcome is not None
+    assert "mechanical draft fast-path" in (outcome.note or "")
