@@ -13,6 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import yaml
+
 from ...agents import refining
 from ...config.settings import Settings
 from ...core.models import SourceKind, Ticket, TicketKind
@@ -1026,6 +1028,104 @@ def _emit_no_change(
     )
 
 
+# ---------------------------------------------------------------------------
+# Tag/branch-gated workflow target detection
+# ---------------------------------------------------------------------------
+#
+# A CI-fix (or any mechanical draft) that edits a GitHub Actions workflow
+# whose job/step is gated to run only on tag or release-branch pushes can
+# never be validated by PR CI — the edited step never runs in a pull
+# request, so the failure it fixes recurs silently on the next release
+# (robotsix-config ``sbom-release``: three consecutive release tags 870c /
+# b412 / 19a4, each "fixed" but never exercised by a PR).  The refine
+# fast-path must refuse such drafts and route them to human approval
+# (gap ``refine-do-not-autoapprove-tag-gated-ci-fix``).
+_WORKFLOW_PATH_RE = re.compile(r"`([^`]*\.github/workflows/[^`]+\.ya?ml)`")
+_WORKFLOW_PATH_LINE_RE = re.compile(
+    r"^\s*\*\*Path:\*\*\s+(\.github/workflows/[\w./-]+\.ya?ml)\s*$"
+)
+_TAG_BRANCH_GATE_RE = re.compile(r"refs/(?:tags|heads)/")
+
+
+def _workflow_paths_from_draft(draft: str) -> list[str]:
+    """Return the workflow file paths (``.github/workflows/…``) referenced
+    by *draft*: the CI-ticket ``**Path:**`` line plus backtick-delimited
+    paths.  De-duplicated, order-preserving.
+    """
+    paths: list[str] = []
+    for line in draft.splitlines():
+        m = _WORKFLOW_PATH_LINE_RE.match(line)
+        if m is not None and m.group(1) not in paths:
+            paths.append(m.group(1))
+    for m in _WORKFLOW_PATH_RE.finditer(draft):
+        p = m.group(1).strip()
+        if p not in paths:
+            paths.append(p)
+    return paths
+
+
+def _first_gated_if(node: Any) -> str | None:
+    """Return the first ``if:`` string value under *node* that gates a
+    job/step to tag or release-branch pushes, or ``None``.
+
+    Walks the parsed workflow YAML recursively; any ``if`` whose value
+    references ``refs/tags/`` or ``refs/heads/`` (e.g.
+    ``startsWith(github.ref, 'refs/tags/')``) counts — those jobs/steps
+    never run on a PR, so PR CI cannot validate a change to them.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if (
+                key == "if"
+                and isinstance(value, str)
+                and _TAG_BRANCH_GATE_RE.search(value)
+            ):
+                return value
+            hit = _first_gated_if(value)
+            if hit is not None:
+                return hit
+    elif isinstance(node, list):
+        for item in node:
+            hit = _first_gated_if(item)
+            if hit is not None:
+                return hit
+    return None
+
+
+def _tag_gated_workflow_target(repo_dir: Path | None, draft: str) -> str | None:
+    """Return a description of the tag/branch-gated workflow target in
+    *draft*, or ``None`` when no referenced workflow is gated.
+
+    Reads the workflow files *draft* names from the checked-out *repo_dir*
+    and reports the first job/step-level ``if:`` guard that restricts the
+    run to tag/release-branch pushes.  Returns ``None`` when *repo_dir* is
+    unavailable, the file is absent, or the file is not valid YAML (an
+    unparseable workflow is a different failure mode, not this gate).
+    """
+    if repo_dir is None:
+        return None
+    for path in _workflow_paths_from_draft(draft):
+        candidate = repo_dir / path
+        if not candidate.is_file():
+            continue
+        try:
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        try:
+            data = yaml.safe_load(text)
+        except Exception:
+            log.warning(
+                "workflow %s is not valid YAML — skipping tag/branch gate scan",
+                path,
+            )
+            continue
+        gated = _first_gated_if(data)
+        if gated is not None:
+            return f"{path}: {gated}"
+    return None
+
+
 def handle_triage_decision(
     ctx: StageContext,
     ticket: Ticket,
@@ -1253,6 +1353,35 @@ def handle_triage_decision(
             )
             # Don't return — fall through to full refine below.
         else:
+            # Tag/branch-gated workflow gate: a mechanical draft (a CI-fix
+            # in particular) that edits a workflow whose job/step runs only
+            # on a tag or release-branch push can never be validated by PR
+            # CI, so it must not take the 'concrete low-risk CI-fix' fast
+            # path — route to human approval (gap
+            # refine-do-not-autoapprove-tag-gated-ci-fix).
+            gated_target = _tag_gated_workflow_target(repo_dir, draft)
+            if gated_target:
+                log.info(
+                    "%s: mechanical fast-path refused — tag/branch-gated "
+                    "workflow target: %s",
+                    ticket.id,
+                    gated_target,
+                )
+                return _triage_outcome(
+                    ctx,
+                    ws,
+                    draft,
+                    ticket.id,
+                    f"tag/branch-gated workflow target — PR CI cannot "
+                    f"validate this change ({gated_target}); requires "
+                    f"human approval",
+                    source=ticket.source,
+                    triage_note=(
+                        f"{triage.reason} | tag/branch-gated workflow "
+                        f"target: {gated_target}"
+                    ),
+                    state=State.HUMAN_ISSUE_APPROVAL,
+                )
             checks_summary = "; ".join(f"{k}: {v}" for k, v in scope_checks.items())
             try:
                 if ticket.source in _AUTO_APPROVE_SOURCES:
