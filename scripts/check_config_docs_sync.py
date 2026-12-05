@@ -181,11 +181,9 @@ _DOC_ENV_VARS_NOT_IN_MODEL: frozenset[str] = frozenset(
 _DEFAULT_MISMATCH_EXCEPTIONS: frozenset[tuple[str, str]] = frozenset(
     {
         # sandbox_image: model default is a lightweight image for local
-        # dev; doc documents the production override as the "default"
-        # ("python:3.14-slim" vs "robotsix/mill-sandbox:latest" as
-        # described in the doc).  The doc row's Default column shows
-        # "python:3.14-slim" which matches the model — no mismatch here
-        # after all, but listed as a known tricky case.
+        # dev; the doc row's Default column shows "python:3.14-slim"
+        # which matches the model — no mismatch here after all, but
+        # listed as a known tricky case.
         # review_diff_max_chars: doc uses Python underscore grouping
         # (200_000) for readability; the model stores 200000. Both
         # represent the same value (200,000).
