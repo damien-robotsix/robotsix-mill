@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from robotsix_mill.stages.ci_transient import (
+    append_ci_linkcheck_excludes,
     extract_lychee_failing_urls,
     is_transient_ci_failure,
     is_transient_lychee_network_failure,
+    linkcheck_exclude_pattern,
 )
 
 
@@ -508,3 +510,129 @@ class TestIsTransientCiFailure:
 
     def test_extract_lychee_failing_urls_empty_without_lychee_lines(self):
         assert extract_lychee_failing_urls("ECONNRESET in logs") == []
+
+
+class TestAppendCiLinkcheckExcludes:
+    """Deterministic per-URL linkcheck-exclude remediation helpers."""
+
+    # A representative ci.yml linkcheck job using the multi-line
+    # ``--exclude ... \`` continuation style the deterministic pass extends.
+    _CI_YML = (
+        "name: ci\n"
+        "on:\n"
+        "  pull_request:\n"
+        "jobs:\n"
+        "  tests:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "  linkcheck:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "      - name: Check links\n"
+        "        run: |\n"
+        "          lychee --no-progress \\\n"
+        "            --exclude '^https://example\\.com/a$' \\\n"
+        "            README.md\n"
+    )
+
+    def test_linkcheck_exclude_pattern(self):
+        assert (
+            linkcheck_exclude_pattern("https://www.rfc-editor.org/rfc/rfc9110")
+            == "^https://www\\.rfc\\-editor\\.org/rfc/rfc9110$"
+        )
+
+    def test_appends_per_url_exclude_with_comment(self):
+        new_text, appended = append_ci_linkcheck_excludes(
+            self._CI_YML, ["https://www.rfc-editor.org/rfc/rfc9110"]
+        )
+        assert appended == ["^https://www\\.rfc\\-editor\\.org/rfc/rfc9110$"]
+        # Justification comment line precedes the new exclusion line.
+        assert (
+            "            # flaky external host "
+            "(https://www.rfc-editor.org/rfc/rfc9110) — ci_fix linkcheck exclude"
+            in new_text
+        )
+        assert (
+            "            --exclude "
+            "'^https://www\\.rfc\\-editor\\.org/rfc/rfc9110$' \\" in new_text
+        )
+        # Original exclusion list untouched.
+        assert "--exclude '^https://example\\.com/a$' \\" in new_text
+
+    def test_already_excluded_url_is_noop(self):
+        text = (
+            "name: ci\n"
+            "jobs:\n"
+            "  linkcheck:\n"
+            "    steps:\n"
+            "      - name: Check links\n"
+            "        run: |\n"
+            "          lychee --no-progress \\\n"
+            "            --exclude '^https://www\\.rfc\\-editor\\.org/rfc/rfc9110$' \\\n"
+            "            README.md\n"
+        )
+        new_text, appended = append_ci_linkcheck_excludes(
+            text, ["https://www.rfc-editor.org/rfc/rfc9110"]
+        )
+        assert appended == []
+        assert new_text == text
+
+    def test_no_linkcheck_job_is_noop(self):
+        # A workflow with no job that invokes lychee → nothing to extend.
+        text = (
+            "name: ci\n"
+            "on:\n"
+            "  pull_request:\n"
+            "jobs:\n"
+            "  tests:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@v4\n"
+            "      - name: Run tests\n"
+            "        run: pytest\n"
+        )
+        new_text, appended = append_ci_linkcheck_excludes(
+            text, ["https://www.rfc-editor.org/rfc/rfc9110"]
+        )
+        assert appended == []
+        assert new_text == text
+
+    def test_no_existing_exclude_list_is_noop(self):
+        text = (
+            "name: ci\n"
+            "jobs:\n"
+            "  linkcheck:\n"
+            "    steps:\n"
+            "      - name: Check links\n"
+            "        run: |\n"
+            "          lychee --no-progress README.md\n"
+        )
+        new_text, appended = append_ci_linkcheck_excludes(
+            text, ["https://www.rfc-editor.org/rfc/rfc9110"]
+        )
+        assert appended == []
+        assert new_text == text
+
+    def test_single_line_lychee_command_is_noop(self):
+        """A bare single-line lychee command cannot be extended safely."""
+        text = (
+            "name: ci\n"
+            "jobs:\n"
+            "  linkcheck:\n"
+            "    steps:\n"
+            "      - name: Check links\n"
+            "        run: |\n"
+            "          lychee --exclude '^https://example\\.com/a$' README.md\n"
+        )
+        new_text, appended = append_ci_linkcheck_excludes(
+            text, ["https://www.rfc-editor.org/rfc/rfc9110"]
+        )
+        assert appended == []
+        assert new_text == text
+
+    def test_empty_urls_is_noop(self):
+        new_text, appended = append_ci_linkcheck_excludes(self._CI_YML, [])
+        assert appended == []
+        assert new_text == self._CI_YML
