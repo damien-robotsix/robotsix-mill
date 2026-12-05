@@ -1435,6 +1435,174 @@ def test_auto_merge_destructive_workflow_change_still_blocks(tmp_path, monkeypat
     assert merge_called == []
 
 
+def test_auto_merge_structural_additive_workflow_change_is_eligible(
+    tmp_path, monkeypatch
+):
+    """A purely-additive workflow change (a new coverage-floor step) that
+    the keyword regex cannot classify as additive still auto-merges via the
+    structural workflow-YAML check."""
+    ctx = _gh(tmp_path, auto_merge_enabled="true", review_enabled="true")
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "pr_status",
+        lambda self, *, source_branch: {
+            "merged": False,
+            "state": "open",
+            "url": "u",
+            "mergeable": True,
+            "author": "mill-bot",
+        },
+    )
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "check_status",
+        lambda self, *, source_branch: {"conclusion": "success", "failing": []},
+    )
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "merge_pr",
+        lambda self, *, source_branch: {"merged": True, "reason": "merged"},
+    )
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "pr_files",
+        lambda self, *, source_branch: [{"path": ".github/workflows/ci.yml"}],
+    )
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "get_authenticated_user_login",
+        lambda self: "mill-bot",
+    )
+    repo = tmp_path / "repo"
+    wf_dir = repo / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    before = (
+        "name: ci\non:\n  push:\njobs:\n"
+        "  phpunit:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - run: phpunit\n"
+    )
+    after = (
+        "name: ci\non:\n  push:\njobs:\n"
+        "  phpunit:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - run: phpunit\n"
+        "      - name: coverage floor\n        run: vendor/bin/phpunit --coverage-min 80\n"
+    )
+    (wf_dir / "ci.yml").write_text(after)
+    # A unified diff whose text is *ambiguous* to the keyword regex (no
+    # version/matrix/bump/SHA-pin/dependabot keywords) — only the
+    # structural YAML check can approve it.
+    diff_text = (
+        "@@ -3,6 +3,8 @@\n jobs:\n   phpunit:\n     runs-on: ubuntu-latest\n"
+        "     steps:\n       - run: phpunit\n"
+        "+      - name: coverage floor\n+        run: vendor/bin/phpunit --coverage-min 80\n"
+    )
+
+    def fake_git(repo_path, *args, **kwargs):
+        if args and args[0] == "diff":
+            if "--name-only" in args:
+                return ".github/workflows/ci.yml\0"
+            return diff_text
+        if args and args[0] == "show":
+            return before
+        return ""
+
+    import robotsix_mill.scm.vcs.git_ops as _git_ops_mod
+    import robotsix_mill.stages.merge as _merge_mod
+
+    monkeypatch.setattr(_git_ops_mod, "_git", fake_git)
+    monkeypatch.setattr(
+        _merge_mod, "_workspace_repo_dir", lambda ctx, ticket: str(repo)
+    )
+
+    t = _human_mr_approval(ctx)
+    _write_review_artifact(ctx, t)
+
+    out = MergeStage().run(t, ctx)
+    assert out.next_state is State.DONE
+    assert "auto-merged" in out.note
+
+
+def test_auto_merge_removed_step_workflow_change_still_blocks(tmp_path, monkeypatch):
+    """A workflow change that REMOVES an existing step (with no destructive
+    keyword for the regex) still fails closed — the structural YAML check
+    refuses non-additive diffs."""
+    ctx = _gh(tmp_path, auto_merge_enabled="true", review_enabled="true")
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "pr_status",
+        lambda self, *, source_branch: {
+            "merged": False,
+            "state": "open",
+            "url": "u",
+            "mergeable": True,
+            "author": "mill-bot",
+        },
+    )
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "check_status",
+        lambda self, *, source_branch: {"conclusion": "success", "failing": []},
+    )
+    merge_called = []
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "merge_pr",
+        lambda self, *, source_branch: merge_called.append(1) or {"merged": True},
+    )
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "pr_files",
+        lambda self, *, source_branch: [{"path": ".github/workflows/ci.yml"}],
+    )
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "get_authenticated_user_login",
+        lambda self: "mill-bot",
+    )
+    repo = tmp_path / "repo"
+    wf_dir = repo / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    before = (
+        "name: ci\non:\n  push:\njobs:\n"
+        "  phpunit:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - run: phpunit\n      - run: lint\n"
+    )
+    after = (
+        "name: ci\non:\n  push:\njobs:\n"
+        "  phpunit:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - run: phpunit\n"
+    )
+    (wf_dir / "ci.yml").write_text(after)
+    diff_text = (
+        "@@ -4,5 +4,4 @@\n   phpunit:\n     runs-on: ubuntu-latest\n"
+        "     steps:\n       - run: phpunit\n-      - run: lint\n"
+    )
+
+    def fake_git(repo_path, *args, **kwargs):
+        if args and args[0] == "diff":
+            if "--name-only" in args:
+                return ".github/workflows/ci.yml\0"
+            return diff_text
+        if args and args[0] == "show":
+            return before
+        return ""
+
+    import robotsix_mill.scm.vcs.git_ops as _git_ops_mod
+    import robotsix_mill.stages.merge as _merge_mod
+
+    monkeypatch.setattr(_git_ops_mod, "_git", fake_git)
+    monkeypatch.setattr(
+        _merge_mod, "_workspace_repo_dir", lambda ctx, ticket: str(repo)
+    )
+
+    t = _human_mr_approval(ctx)
+    _write_review_artifact(ctx, t)
+
+    out = MergeStage().run(t, ctx)
+    assert out.next_state is State.HUMAN_MR_APPROVAL
+    assert merge_called == []
+
+
 # ============================================================
 # G. Approved-diff sentinel: no re-trip on merge retries
 # ============================================================

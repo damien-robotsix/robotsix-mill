@@ -366,10 +366,11 @@ class PrBaselineMixin(_MergeStageBase):
         repo_dir = _facade._workspace_repo_dir(ctx, ticket)
         if repo_dir is None:
             return False, "no workspace clone for workflow diff"
+        repo_path = Path(repo_dir)
         target = target_branch_for(ctx.settings, ctx.repo_config)
         try:
             diff = git_ops._git(
-                Path(repo_dir),
+                repo_path,
                 "diff",
                 "--no-color",
                 f"origin/{target}...HEAD",
@@ -382,8 +383,70 @@ class PrBaselineMixin(_MergeStageBase):
         if not diff.strip():
             return False, "workflow diff empty"
         kind = workflow_change_review_kind(diff)
+        if kind == "destructive":
+            return False, "destructive workflow change"
+        # Structural workflow-YAML check: catches purely-additive
+        # CI-hardening changes (new steps/jobs, new array/map entries)
+        # that the keyword regex cannot see.  Any failure to fetch or
+        # parse a file fails closed and falls back to the regex result.
+        structural, structural_reason = self._workflow_yaml_diff_is_structural_additive(
+            repo_path, target
+        )
+        if structural:
+            return True, structural_reason
         if kind == "additive":
             return True, "additive/config-only workflow change"
-        if kind == "ambiguous":
-            return False, "workflow change not proven additive/config-only"
-        return False, "destructive workflow change"
+        return False, "workflow change not proven additive/config-only"
+
+    def _workflow_yaml_diff_is_structural_additive(
+        self, repo_path: Path, target: str
+    ) -> tuple[bool, str]:
+        """Structurally classify the PR's changed workflow files.
+
+        Reads the before/after content of every changed
+        ``.github/workflows/**`` file from the workspace clone
+        (``origin/<target>`` vs the working tree) and verifies the change
+        is PURELY ADDITIVE / CONFIG-ONLY via
+        ``workflow_diff_structural_kind``.  Returns ``(True, reason)``
+        only when every changed file is proven additive; any fetch/parse
+        failure or non-additive file returns ``(False, reason)`` so the
+        caller falls back to the keyword regex classifier.
+        """
+        import subprocess as _subprocess
+
+        from ...scm.vcs import git_ops
+        from ..refine.helpers import workflow_diff_structural_kind
+
+        try:
+            names_raw = git_ops._git(
+                repo_path,
+                "diff",
+                "--name-only",
+                "-z",
+                f"origin/{target}...HEAD",
+                "--",
+                ".github/workflows/",
+                timeout=60,
+            )
+        except OSError, _subprocess.SubprocessError:
+            return False, "workflow file list unavailable"
+        changed = [p for p in names_raw.split("\0") if p]
+        if not changed:
+            return False, "no workflow files changed"
+        for path in changed:
+            try:
+                before = git_ops._git(
+                    repo_path, "show", f"origin/{target}:{path}", timeout=60
+                )
+            except OSError, _subprocess.SubprocessError:
+                before = ""  # new file (absent on origin/<target>)
+            try:
+                after = (repo_path / path).read_text()
+            except OSError:
+                after = ""  # deleted file
+            fkind = workflow_diff_structural_kind(before, after)
+            if fkind == "destructive":
+                return False, f"{path}: workflow file removed"
+            if fkind != "additive":
+                return False, f"{path}: not proven purely additive/config-only"
+        return True, "structural: purely additive/config-only workflow change"
