@@ -33,6 +33,7 @@ from robotsix_mill.stages.refine.helpers import (
     ops_shape_marker,
     verify_claim,
     workflow_change_review_kind,
+    workflow_diff_structural_kind,
     workflow_sensitive_disposition,
 )
 from robotsix_mill.stages.refine.spec_validation import (
@@ -1362,5 +1363,58 @@ def test_workflow_sensitive_disposition_fails_closed():
         )[0]
         == "fail_closed"
     )
+
+
+def test_workflow_diff_structural_kind_additive_step_and_list_entry():
+    """Adding a new step to a job or a new template-group list entry is
+    purely additive/config-only — the structural YAML check approves it
+    even though the keyword regex cannot."""
+    # New coverage-floor step appended to the phpunit job.
+    before = (
+        "name: ci\non:\n  push:\njobs:\n"
+        "  phpunit:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - run: phpunit\n"
+    )
+    after = (
+        "name: ci\non:\n  push:\njobs:\n"
+        "  phpunit:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - run: phpunit\n"
+        "      - name: coverage floor\n        run: vendor/bin/phpunit --coverage-min 80\n"
+    )
+    assert workflow_diff_structural_kind(before, after) == "additive"
+    # Extending a lang-parity template-group list (new array entry).
+    before = "language:\n  - python\n  - js\n"
+    after = "language:\n  - python\n  - js\n  - go\n"
+    assert workflow_diff_structural_kind(before, after) == "additive"
+    # A brand-new workflow file is additive.
+    assert workflow_diff_structural_kind("", "name: lint\non: [push]\n") == "additive"
+
+
+def test_workflow_diff_structural_kind_refuses_removals_and_weakening():
+    """A deleted step/job, a deleted file, or a loosened scalar (`run:` /
+    `if:` / timeout) is NOT purely additive — it fails closed."""
+    before = (
+        "name: ci\non:\n  push:\njobs:\n"
+        "  phpunit:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - run: phpunit\n      - run: lint\n"
+    )
+    after = (
+        "name: ci\non:\n  push:\njobs:\n"
+        "  phpunit:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - run: phpunit\n"
+    )
+    assert workflow_diff_structural_kind(before, after) == "ambiguous"
+    # File deleted → destructive.
+    assert workflow_diff_structural_kind(before, "") == "destructive"
+    # A loosened run check (scalar change) → ambiguous, not additive.
+    assert (
+        workflow_diff_structural_kind(
+            "steps:\n  - run: vendor/bin/phpunit --coverage-min 80\n",
+            "steps:\n  - run: echo skip\n",
+        )
+        == "ambiguous"
+    )
+    # Unparseable YAML → ambiguous.
+    assert workflow_diff_structural_kind("a: [unclosed", "a: []") == "ambiguous"
     # Nothing cited → no disposition.
     assert workflow_sensitive_disposition([], "Bump python-version") == ("none", "")

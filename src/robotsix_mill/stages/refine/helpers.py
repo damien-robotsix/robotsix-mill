@@ -23,6 +23,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+import yaml
+
 from ...agents import refining
 from ...config.settings import Settings
 from ...core import constants as _constants
@@ -351,6 +353,83 @@ def workflow_sensitive_disposition(
     if kind == "ambiguous":
         return "fail_closed", "workflow change not proven additive/config-only"
     return "approve", "additive/config-only workflow change"
+
+
+def _yaml_is_purely_additive(before: object, after: object) -> bool:
+    """True when ``after`` differs from ``before`` only by additions.
+
+    New mapping keys and new sequence items (inserted anywhere) are
+    allowed; existing keys/items must be unchanged or themselves purely
+    additive.  A scalar change, a removal, or a container-type change is
+    NOT purely additive — the caller fails closed so no existing gate is
+    weakened (a loosened ``run:``/``if:``/timeout, a deleted step/job).
+    """
+    if before is None:
+        return True  # brand-new key / sequence item / file
+    if after is None:
+        return False  # removal
+    if isinstance(before, dict):
+        if not isinstance(after, dict):
+            return False  # mapping → scalar/list is a type change
+        for key, bval in before.items():
+            if key not in after:
+                return False
+            if not _yaml_is_purely_additive(bval, after[key]):
+                return False
+        return True  # extra keys in ``after`` are additions
+    if isinstance(before, list):
+        if not isinstance(after, list):
+            return False
+        return _sequence_is_purely_additive(before, after)
+    return before == after  # scalar values must be unchanged
+
+
+def _sequence_is_purely_additive(before: list[object], after: list[object]) -> bool:
+    """True when ``after`` is ``before`` with only insertions — no item
+    removed or modified.
+    """
+    it = iter(after)
+    for b in before:
+        for a in it:
+            if _yaml_is_purely_additive(b, a):
+                break
+        else:
+            return False  # ``b`` not found in the remaining tail
+    return True
+
+
+def workflow_diff_structural_kind(
+    before_yaml: str, after_yaml: str
+) -> Literal["additive", "ambiguous", "destructive"]:
+    """Structural workflow-YAML classification of one changed file.
+
+    Parses the before/after content of a single ``.github/workflows/**``
+    file and verifies the change is PURELY ADDITIVE / CONFIG-ONLY: the
+    new version differs from the old only by added map keys and added
+    sequence items (a new step/job, a new template-group entry, ...).
+
+    Returns ``"additive"`` when proven.  Returns ``"destructive"`` when
+    the file itself was removed (an existing check gone).  Returns
+    ``"ambiguous"`` when either side fails to parse or an existing value
+    was modified/removed — the caller fails closed.
+
+    This catches the additive CI-hardening cases the keyword regex in
+    ``workflow_change_review_kind`` cannot see (it matches version/matrix/
+    SHA-pin prose, not "added a coverage-floor step" or "extended a
+    template-group list").
+    """
+    if after_yaml.strip() == "":
+        if before_yaml.strip() == "":
+            return "ambiguous"
+        return "destructive"
+    try:
+        before = yaml.safe_load(before_yaml) if before_yaml.strip() else None
+        after = yaml.safe_load(after_yaml)
+    except yaml.YAMLError:
+        return "ambiguous"
+    if _yaml_is_purely_additive(before, after):
+        return "additive"
+    return "ambiguous"
 
 
 def _load_refine_memory(s: Settings, memory_board_id: str) -> str:
