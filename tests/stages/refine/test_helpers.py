@@ -1349,3 +1349,166 @@ def test_workflow_sensitive_disposition_fails_closed():
     )
     # Nothing cited → no disposition.
     assert workflow_sensitive_disposition([], "Bump python-version") == ("none", "")
+
+
+# ===========================================================================
+# Tag/branch-gated workflow target detection
+# (gap refine-do-not-autoapprove-tag-gated-ci-fix)
+# ===========================================================================
+
+from robotsix_mill.stages.refine import _triage
+
+
+def test_workflow_paths_from_draft_ci_path_line():
+    """The CI ticket body ``**Path:**`` line is extracted as a workflow
+    target, alongside backtick-delimited workflow paths."""
+    draft = (
+        "## Problem\n\n"
+        "**Workflow:** ci\n"
+        "**Path:** .github/workflows/ci.yml\n\n"
+        "The sbom-release job fails on tags.\n\n"
+        "## Scope\n\n"
+        "Fix `.github/workflows/release.yml` too.\n"
+    )
+    paths = _triage._workflow_paths_from_draft(draft)
+    assert ".github/workflows/ci.yml" in paths
+    assert ".github/workflows/release.yml" in paths
+
+
+def test_workflow_paths_from_draft_ignores_non_workflow_paths():
+    """Non-workflow file paths are not treated as workflow targets."""
+    draft = "Rename `src/foo.py` and `docs/readme.md`."
+    assert _triage._workflow_paths_from_draft(draft) == []
+
+
+def test_tag_gated_workflow_target_detects_job_and_step_gates(tmp_path):
+    """A workflow with a job- or step-level ``if:`` guard referencing
+    ``refs/tags/`` / ``refs/heads/`` is flagged as a gated target."""
+    job_gated = tmp_path / ".github" / "workflows" / "ci.yml"
+    job_gated.parent.mkdir(parents=True)
+    job_gated.write_text(
+        "name: CI\non:\n  push:\n  pull_request:\n"
+        "jobs:\n  sbom-release:\n    if: startsWith(github.ref, 'refs/tags/')\n"
+        "    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+        encoding="utf-8",
+    )
+    hit = _triage._tag_gated_workflow_target(
+        tmp_path, "**Path:** .github/workflows/ci.yml"
+    )
+    assert hit is not None
+    assert ".github/workflows/ci.yml" in hit
+    assert "refs/tags/" in hit
+
+    # Step-level gate also counts.
+    step_gated = tmp_path / ".github" / "workflows" / "ci.yml"
+    step_gated.write_text(
+        "jobs:\n  build:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - name: Attest\n"
+        "        if: startsWith(github.ref, 'refs/heads/release/')\n"
+        "        run: echo hi\n",
+        encoding="utf-8",
+    )
+    hit = _triage._tag_gated_workflow_target(
+        tmp_path, "**Path:** .github/workflows/ci.yml"
+    )
+    assert hit is not None
+    assert "refs/heads/release/" in hit
+
+
+def test_tag_gated_workflow_target_none_for_pr_runnable(tmp_path):
+    """A workflow with no tag/branch guard returns None, so the fast path
+    is not blocked."""
+    wf = tmp_path / ".github" / "workflows" / "ci.yml"
+    wf.parent.mkdir(parents=True)
+    wf.write_text(
+        "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pytest\n",
+        encoding="utf-8",
+    )
+    assert (
+        _triage._tag_gated_workflow_target(
+            tmp_path, "**Path:** .github/workflows/ci.yml"
+        )
+        is None
+    )
+
+
+def test_tag_gated_workflow_target_handles_missing_and_bad_yaml(tmp_path):
+    """Missing files and unparseable YAML are not this gate's failure mode —
+    both return None rather than blocking."""
+    # Missing file.
+    assert (
+        _triage._tag_gated_workflow_target(
+            tmp_path, "**Path:** .github/workflows/nope.yml"
+        )
+        is None
+    )
+    # Unparseable YAML.
+    wf = tmp_path / ".github" / "workflows" / "ci.yml"
+    wf.parent.mkdir(parents=True)
+    wf.write_text("{ this is not : [ valid yaml", encoding="utf-8")
+    assert (
+        _triage._tag_gated_workflow_target(
+            tmp_path, "**Path:** .github/workflows/ci.yml"
+        )
+        is None
+    )
+    # No repo_dir.
+    assert (
+        _triage._tag_gated_workflow_target(None, "**Path:** .github/workflows/ci.yml")
+        is None
+    )
+
+
+def test_resolve_next_state_refuses_tag_gated_workflow(tmp_path):
+    """A refined spec targeting a tag/branch-gated workflow job/step routes
+    to human approval even for a deterministic auto-approve source — PR CI
+    cannot validate the change (gap refine-do-not-autoapprove-tag-gated-ci-fix)."""
+    wf = tmp_path / ".github" / "workflows" / "ci.yml"
+    wf.parent.mkdir(parents=True)
+    wf.write_text(
+        "jobs:\n  sbom-release:\n"
+        "    if: startsWith(github.ref, 'refs/tags/')\n"
+        "    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
+        encoding="utf-8",
+    )
+    ws = SimpleNamespace(repo_dir=tmp_path)
+    spec = (
+        "## Problem\n\nThe sbom-release job fails on release tags.\n\n"
+        "## Scope\n\nFix the Attest step in `.github/workflows/ci.yml`.\n"
+    )
+    state, note = refine_module._resolve_next_state(
+        _ctx(), spec, "t1", source="test_gap", _ws=ws
+    )
+    assert state is State.HUMAN_ISSUE_APPROVAL
+    assert "tag/branch-gated workflow target" in note
+
+
+def test_resolve_next_state_allows_pr_runnable_workflow(tmp_path):
+    """A refined spec targeting a workflow with no tag/branch gate keeps the
+    normal auto-approve routing — PR CI exercises the edited step."""
+    wf = tmp_path / ".github" / "workflows" / "ci.yml"
+    wf.parent.mkdir(parents=True)
+    wf.write_text(
+        "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pytest\n",
+        encoding="utf-8",
+    )
+    ws = SimpleNamespace(repo_dir=tmp_path)
+    spec = (
+        "## Problem\n\nTest fails on PRs.\n\n"
+        "## Scope\n\nFix `.github/workflows/ci.yml`.\n"
+    )
+    state, note = refine_module._resolve_next_state(
+        _ctx(), spec, "t1", source="test_gap", _ws=ws
+    )
+    assert state is State.READY
+    assert "APPROVE" in note
+
+
+def test_resolve_next_state_no_workspace_repo_skips_gate():
+    """When no workspace (or no repo_dir) is available, the gate cannot
+    confirm a tag/branch guard and does not block auto-approval."""
+    state, note = refine_module._resolve_next_state(
+        _ctx(), "## Problem\nA genuine, real spec body", "t1", source="test_gap"
+    )
+    assert state is State.READY
+    assert "APPROVE" in note
