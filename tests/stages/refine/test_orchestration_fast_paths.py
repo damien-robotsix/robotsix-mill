@@ -982,3 +982,237 @@ def test_short_circuit_static_method_direct_call(ctx_factory, tmp_path):
         ctx, t, "", ws, ctx.settings, reviewer_comments=None
     )
     assert outcome4 is None
+
+
+# ===========================================================================
+# Tag/branch-gated workflow gate
+# (gap refine-do-not-autoapprove-tag-gated-ci-fix)
+# ===========================================================================
+#
+# A CI-fix targeting a workflow job/step gated to run only on tag or
+# release-branch pushes can never be validated by PR CI, so the refine
+# fast-path must refuse it and route to human approval.
+
+_TAG_GATED_WORKFLOW = """\
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  sbom-release:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Attest SBOM
+        uses: actions/attest-sbom@v1
+        with:
+          subject-path: dist/sbom.json
+"""
+
+_STEP_GATED_WORKFLOW = """\
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Attest
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: echo attesting
+"""
+
+_PLAIN_WORKFLOW = """\
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pytest
+"""
+
+
+def _write_workflow(repo_dir, path=".github/workflows/ci.yml", content=""):
+    target = repo_dir / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return target
+
+
+def test_ci_fast_path_refused_for_tag_gated_workflow(
+    ctx_factory, monkeypatch, tmp_path
+):
+    """A CI-fix draft targeting a workflow job gated to tag pushes must
+    not take the mechanical fast path: PR CI never exercises the edited
+    step, so the failure recurs silently on the next release.  Route to
+    human approval instead (gap refine-do-not-autoapprove-tag-gated-ci-fix)."""
+    ctx = ctx_factory()
+    t = _ticket(ctx, source="ci")
+    calls = _spy_refine(monkeypatch)
+
+    _write_workflow(tmp_path, content=_TAG_GATED_WORKFLOW)
+
+    draft = (
+        "## Problem\n\n"
+        "**Path:** .github/workflows/ci.yml\n\n"
+        "The sbom-release job's `Attest SBOM` step fails on every release "
+        "tag because `actions/attest` is called without a predicate path.\n\n"
+        "## Scope\n\n"
+        "Fix the `Attest SBOM` step in `.github/workflows/ci.yml` to pass "
+        "`predicate-path`.\n\n"
+        "## Acceptance criteria\n\n"
+        "- The Attest SBOM step passes on the next release tag.\n"
+    )
+
+    out = _run_agent(ctx, t, tmp_path, draft=draft)
+
+    assert out.next_state == State.HUMAN_ISSUE_APPROVAL
+    assert "tag/branch-gated workflow target" in out.note
+    assert "PR CI cannot validate" in out.note
+    assert calls == []  # full refine agent never invoked
+
+
+def test_ci_fast_path_refused_for_step_level_tag_gate(
+    ctx_factory, monkeypatch, tmp_path
+):
+    """A step-level ``if:`` gate on a tag ref also blocks the fast path —
+    PR CI skips the gated step, so it cannot validate the change."""
+    ctx = ctx_factory()
+    t = _ticket(ctx, source="ci")
+    calls = _spy_refine(monkeypatch)
+
+    _write_workflow(tmp_path, content=_STEP_GATED_WORKFLOW)
+
+    draft = (
+        "## Problem\n\n"
+        "**Path:** .github/workflows/ci.yml\n\n"
+        "The Attest step fails on release tags.\n\n"
+        "## Scope\n\n"
+        "Fix the Attest step in `.github/workflows/ci.yml`.\n\n"
+        "## Acceptance criteria\n\n"
+        "- Attest passes on the next release tag.\n"
+    )
+
+    out = _run_agent(ctx, t, tmp_path, draft=draft)
+
+    assert out.next_state == State.HUMAN_ISSUE_APPROVAL
+    assert "tag/branch-gated workflow target" in out.note
+    assert calls == []
+
+
+def test_ci_fast_path_refused_for_release_branch_gated_workflow(
+    ctx_factory, monkeypatch, tmp_path
+):
+    """A job gated to a release branch (``refs/heads/``) is equally
+    unvalidatable by PR CI and blocks the fast path."""
+    ctx = ctx_factory()
+    t = _ticket(ctx, source="ci")
+    _spy_refine(monkeypatch)
+
+    _write_workflow(
+        tmp_path,
+        content=_TAG_GATED_WORKFLOW.replace(
+            "startsWith(github.ref, 'refs/tags/')",
+            "startsWith(github.ref, 'refs/heads/release/')",
+        ),
+    )
+
+    draft = (
+        "## Problem\n\n"
+        "**Path:** .github/workflows/ci.yml\n\n"
+        "The sbom-release job fails on release branches.\n\n"
+        "## Scope\n\n"
+        "Fix the failing step in `.github/workflows/ci.yml`.\n\n"
+        "## Acceptance criteria\n\n"
+        "- The job passes on the next release branch push.\n"
+    )
+
+    out = _run_agent(ctx, t, tmp_path, draft=draft)
+
+    assert out.next_state == State.HUMAN_ISSUE_APPROVAL
+    assert "tag/branch-gated workflow target" in out.note
+
+
+def test_ci_fast_path_allowed_for_pr_runnable_workflow(
+    ctx_factory, monkeypatch, tmp_path
+):
+    """When the targeted workflow has no tag/branch gate, the mechanical
+    fast path is unchanged: PR CI exercises the edited step, so the fix
+    remains auto-approvable."""
+    ctx = ctx_factory()
+    t = _ticket(ctx, source="ci")
+    calls = _spy_refine(monkeypatch)
+
+    _write_workflow(tmp_path, content=_PLAIN_WORKFLOW)
+
+    monkeypatch.setattr(
+        refining,
+        "triage_auto_approve",
+        lambda **kw: refining.AutoApproveResult(
+            decision="APPROVE", reason="mechanical"
+        ),
+    )
+
+    draft = (
+        "## Problem\n\n"
+        "**Path:** .github/workflows/ci.yml\n\n"
+        "The test job fails on pull requests.\n\n"
+        "## Scope\n\n"
+        "Fix the failing step in `.github/workflows/ci.yml`.\n\n"
+        "## Acceptance criteria\n\n"
+        "- The test job passes on pull requests.\n"
+    )
+
+    out = _run_agent(ctx, t, tmp_path, draft=draft)
+
+    assert out.next_state == State.READY
+    assert "mechanical draft fast-path" in out.note
+    assert calls == []
+
+
+def test_ci_fast_path_allowed_when_gated_workflow_absent(
+    ctx_factory, monkeypatch, tmp_path
+):
+    """When the referenced workflow file is not present in the checked-out
+    repo, the gate cannot confirm a tag/branch guard and does not block —
+    the fast path proceeds as before."""
+    ctx = ctx_factory()
+    t = _ticket(ctx, source="ci")
+    calls = _spy_refine(monkeypatch)
+
+    monkeypatch.setattr(
+        refining,
+        "triage_auto_approve",
+        lambda **kw: refining.AutoApproveResult(
+            decision="APPROVE", reason="mechanical"
+        ),
+    )
+
+    draft = (
+        "## Problem\n\n"
+        "**Path:** .github/workflows/ci.yml\n\n"
+        "The test job fails on pull requests.\n\n"
+        "## Scope\n\n"
+        "Fix the failing step in `.github/workflows/ci.yml`.\n\n"
+        "## Acceptance criteria\n\n"
+        "- The test job passes on pull requests.\n"
+    )
+
+    out = _run_agent(ctx, t, tmp_path, draft=draft)
+
+    assert out.next_state == State.READY
+    assert "mechanical draft fast-path" in out.note
+    assert calls == []
