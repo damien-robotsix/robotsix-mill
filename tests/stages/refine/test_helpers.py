@@ -1296,6 +1296,15 @@ def test_workflow_change_review_kind_approves_additive_ci_changes():
         "add a .prettierignore and an extend-select lint table",
         "pin the reusable workflow to a SHA",
         "add python-version: ['3.10', '3.12'] to the matrix",
+        # ci_fix deterministic link-flake remediation: a per-URL --exclude
+        # appended to the linkcheck job's existing exclusion list.  A real
+        # diff carries the justification comment AND the --exclude line.
+        "-            --exclude '^https://www\\.rfc-editor\\.org/rfc/rfc9110$' \\",
+        (
+            "-            # flaky external host (https://slsa.dev) — ci_fix "
+            "linkcheck exclude\n"
+            "-            --exclude '^https://slsa\\.dev/$' \\"
+        ),
     ]
     for text in additive:
         assert workflow_change_review_kind(text) == "additive", repr(text)
@@ -1311,6 +1320,12 @@ def test_workflow_change_review_kind_fails_closed_on_destructive():
         "introduce an environment: production deploy step",
         "-    uses: org/.github/workflows/security.yml@<sha>",
         "remove the shared codeql reusable call",
+        # An additive per-URL --exclude does NOT mask a destructive construct
+        # in the same diff — destructive patterns are matched first.
+        (
+            "-            --exclude '^https://www\\.rfc-editor\\.org/rfc/rfc9110$' \\\n"
+            "-            permissions: write-all"
+        ),
     ]
     for text in destructive:
         assert workflow_change_review_kind(text) == "destructive", repr(text)
