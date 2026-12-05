@@ -1,6 +1,7 @@
 """Tests for the CIFixStage (FIXING_CI → IMPLEMENT_COMPLETE | BLOCKED)."""
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -2436,6 +2437,139 @@ def test_non_formatter_failure_does_not_run_formatter(tmp_path, monkeypatch):
     out = CIFixStage().run(t, ctx)
     assert out.next_state is State.IMPLEMENT_COMPLETE
     assert agent_calls["n"] == 1
+
+
+# Deterministic linkcheck-exclude pre-pass (short-circuits the LLM agent)
+# ---------------------------------------------------------------------------
+
+
+_LINKCHECK_SUMMARY = (
+    "## ❌ FAILED: ci / linkcheck\n\n"
+    "**Job logs:**\n"
+    "```\n"
+    "✗ [ERR] https://www.rfc-editor.org/rfc/rfc9110 | "
+    "Failed: Network error: error sending request for url\n"
+    "```\n"
+)
+
+_LINKCHECK_CI_YML = (
+    "name: ci\n"
+    "on:\n"
+    "  pull_request:\n"
+    "jobs:\n"
+    "  tests:\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    "      - uses: actions/checkout@v4\n"
+    "  linkcheck:\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    "      - uses: actions/checkout@v4\n"
+    "      - name: Check links\n"
+    "        run: |\n"
+    "          lychee --no-progress \\\n"
+    "            --exclude '^https://example\\.com/a$' \\\n"
+    "            README.md\n"
+)
+
+
+def _linkcheck_check_status(monkeypatch, names=("ci / linkcheck",)):
+    def _status(self, *, source_branch, require_checks=False):
+        return {
+            "conclusion": "failure",
+            "failing": [
+                {
+                    "name": n,
+                    "summary": _LINKCHECK_SUMMARY if "link" in n else "1 test failed",
+                    "text": None,
+                    "annotations": [],
+                }
+                for n in names
+            ],
+        }
+
+    monkeypatch.setattr(github.GitHubForge, "check_status", _status)
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "pr_status",
+        lambda self, *, source_branch, require_checks=False: {"sha": "abc123"},
+    )
+
+
+def _write_linkcheck_ci_yml(repo_dir):
+    ci_dir = Path(repo_dir) / ".github" / "workflows"
+    ci_dir.mkdir(parents=True, exist_ok=True)
+    (ci_dir / "ci.yml").write_text(_LINKCHECK_CI_YML, encoding="utf-8")
+    return ci_dir / "ci.yml"
+
+
+def test_linkcheck_only_flake_appends_ci_yml_exclude_without_agent(
+    tmp_path, monkeypatch
+):
+    """A linkcheck job failing only on external-host network errors appends a
+    documented per-URL --exclude to ci.yml deterministically (no LLM cycle)
+    instead of spawning an out-of-scope ticket or empty-diff closing."""
+    ctx = _gh(tmp_path, ci_transient_max_retries=0)
+    _linkcheck_check_status(monkeypatch)
+
+    def _no_agent(**k):
+        raise AssertionError("ci-fix agent must not run for a linkcheck-only flake")
+
+    monkeypatch.setattr("robotsix_mill.stages.ci_fix.run_ci_fix_agent", _no_agent)
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.has_changes", lambda repo: True
+    )
+    commits: list[str] = []
+    pushes: list[str] = []
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.commit_all",
+        lambda repo, msg: commits.append(msg),
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.push_with_lease",
+        lambda repo, branch, url, token: pushes.append(branch),
+    )
+
+    t = _fixing_ci(ctx)
+    repo_dir = _setup_repo(ctx, t)
+    ci_yml = _write_linkcheck_ci_yml(repo_dir)
+
+    out = CIFixStage().run(t, ctx)
+    assert out.next_state is State.IMPLEMENT_COMPLETE
+    assert commits and "linkcheck" in commits[0]
+    assert pushes == [f"mill/{t.id}"]
+    updated = ci_yml.read_text(encoding="utf-8")
+    assert "--exclude '^https://www\\.rfc\\-editor\\.org/rfc/rfc9110$' \\" in updated
+    # Justification comment accompanies the new exclusion.
+    assert "flaky external host" in updated
+
+
+def test_linkcheck_flake_with_other_failure_still_runs_agent(tmp_path, monkeypatch):
+    """When a real failing check remains alongside the linkcheck flake, do NOT
+    sneak a ci.yml edit in — hand off to the agent."""
+    ctx = _gh(tmp_path, ci_transient_max_retries=0)
+    _linkcheck_check_status(monkeypatch, names=("ci / linkcheck", "ci / tests"))
+    agent_calls = {"n": 0}
+
+    def _agent(**k):
+        agent_calls["n"] += 1
+        return CiFixResult(status="DONE", summary="ok")
+
+    monkeypatch.setattr("robotsix_mill.stages.ci_fix.run_ci_fix_agent", _agent)
+    commits: list[str] = []
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.commit_all",
+        lambda repo, msg: commits.append(msg),
+    )
+
+    t = _fixing_ci(ctx)
+    repo_dir = _setup_repo(ctx, t)
+    _write_linkcheck_ci_yml(repo_dir)
+
+    out = CIFixStage().run(t, ctx)
+    assert out.next_state is State.IMPLEMENT_COMPLETE
+    assert agent_calls["n"] == 1
+    assert not commits
 
 
 # ---------------------------------------------------------------------------

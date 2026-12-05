@@ -186,3 +186,110 @@ def is_transient_ci_failure(
     if is_transient_lychee_network_failure(failing_summary):
         return True
     return any(pattern.search(failing_summary) for pattern in TRANSIENT_PATTERNS)
+
+
+# ---------------------------------------------------------------------------
+# Deterministic per-URL linkcheck exclude remediation
+# ---------------------------------------------------------------------------
+#
+# When the linkcheck job fails ONLY on external-host connection/timeout
+# errors (a self-clearing upstream flake, see is_transient_lychee_network_failure),
+# the deterministic ci-fix remediation is to append a documented per-URL
+# ``--exclude`` to the ci.yml linkcheck job's EXISTING exclusion list — a
+# well-scoped, additive workflow change (see refine.helpers._WF_ADDITIVE_RE)
+# — instead of an ad-hoc split between 'exclude' and an 'out-of-scope' close
+# that stalls the PR in human_mr_approval for hours.  These helpers edit the
+# workflow text deterministically; the ci-fix stage decides WHEN to apply them.
+
+_LYCHEE_TOKEN = re.compile(r"\blychee\b", re.IGNORECASE)
+
+
+def _is_job_key_line(line: str) -> bool:
+    """True for a GitHub Actions job-key line (``  linkcheck:`` @ 2-space indent).
+
+    Jobs sit directly under ``jobs:`` at 2-space indent in the conventional
+    layout; nested keys, attributes and step lines are deeper.  Returns
+    False for anything else so a nested map key or list item never looks
+    like a job boundary.
+    """
+    if len(line) - len(line.lstrip(" ")) != 2:
+        return False
+    stripped = line.strip()
+    if not stripped or stripped.startswith("-"):
+        return False
+    return re.match(r"^[\w.-]+:\s*(?:#.*)?$", stripped) is not None
+
+
+def _leading_indent(line: str) -> str:
+    return line[: len(line) - len(line.lstrip())]
+
+
+def linkcheck_exclude_pattern(url: str) -> str:
+    r"""The lychee ``--exclude`` regex for *url* (anchored, regex-escaped).
+
+    ``https://www.rfc-editor.org/rfc/rfc9110`` →
+    ``^https://www\\.rfc-editor\\.org/rfc/rfc9110$`` — the per-URL pattern
+    appended to the robotsix-standards linkcheck job exclusion list (PR #501).
+    """
+    return f"^{re.escape(url)}$"
+
+
+def append_ci_linkcheck_excludes(
+    workflow_text: str, urls: list[str]
+) -> tuple[str, list[str]]:
+    r"""Append a per-URL ``--exclude`` line for each *url* not already excluded.
+
+    Locates the linkcheck job (the job whose ``run:`` block invokes
+    ``lychee``) in a GitHub Actions workflow and inserts each new exclusion
+    immediately after the job's last existing ``--exclude`` line, matching
+    the multi-line continuation style (each entry on its own line ending in
+    ``\\``) and prefixing a justification comment line.
+
+    Returns ``(workflow_text, [])`` — no edit — when no linkcheck job with an
+    extendable ``--exclude`` list can be located, or every URL is already
+    excluded.  The empty second element signals "nothing appended" so the
+    caller can fall back to the out-of-scope lychee suggestion instead of
+    fabricating a new list or breaking a single-line lychee command.
+    """
+    if not urls:
+        return workflow_text, []
+    lines = workflow_text.splitlines()
+    job_starts = [i for i, ln in enumerate(lines) if _is_job_key_line(ln)]
+    for idx, start in enumerate(job_starts):
+        end = job_starts[idx + 1] if idx + 1 < len(job_starts) else len(lines)
+        block = "\n".join(lines[start:end])
+        if not _LYCHEE_TOKEN.search(block):
+            continue
+        exclude_idxs = [i for i in range(start, end) if "--exclude" in lines[i]]
+        if not exclude_idxs:
+            # No existing exclusion list to extend — fall through so the
+            # caller uses the out-of-scope lychee suggestion.
+            return workflow_text, []
+        last = exclude_idxs[-1]
+        # Only safely extend the multi-line continuation style (each entry
+        # on its own ``... \`` line).  A bare single-line lychee command
+        # cannot be extended without risking a broken shell chain.
+        if not lines[last].rstrip().endswith("\\"):
+            return workflow_text, []
+        indent = _leading_indent(lines[last])
+        existing = " ".join(lines[i] for i in exclude_idxs)
+        appended: list[str] = []
+        insert_at = last + 1
+        for url in urls:
+            pattern = linkcheck_exclude_pattern(url)
+            if pattern in existing:
+                continue
+            lines.insert(
+                insert_at,
+                f"{indent}# flaky external host ({url}) — ci_fix linkcheck exclude",
+            )
+            lines.insert(insert_at + 1, f"{indent}--exclude '{pattern}' \\")
+            insert_at += 2
+            appended.append(pattern)
+        if not appended:
+            return workflow_text, []
+        text = "\n".join(lines)
+        if workflow_text.endswith("\n"):
+            text += "\n"
+        return text, appended
+    return workflow_text, []

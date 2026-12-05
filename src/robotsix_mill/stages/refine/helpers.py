@@ -286,6 +286,16 @@ _WF_ADDITIVE_RE: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(r"^\s*\+\s*uses:\s*\S*\.github/workflows", re.IGNORECASE | re.MULTILINE),
+    # ci_fix deterministic link-flake remediation: a per-URL ``--exclude``
+    # appended to the linkcheck job's existing exclusion list (e.g.
+    # ``--exclude '^https://www\.rfc-editor\.org/rfc/rfc9110$'``).  Additive —
+    # adds one URL to a deny list; never touches permissions/secrets/required
+    # checks.  Destructive constructs still fail closed because the
+    # destructive patterns are matched first.
+    re.compile(
+        r"""(?:^|\s+)--exclude\s+['"]?\^?https?://\S+""",
+        re.IGNORECASE,
+    ),
 )
 
 
