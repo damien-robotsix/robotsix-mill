@@ -44,8 +44,8 @@ def _process_foreign_prs(
     can review and merge or close them.
 
     Foreign PRs whose head branch starts with one of
-    ``settings.orphaned_pr_foreign_ignore_branch_prefixes`` (dependabot /
-    renovate bumps, release-please release PRs, pin-bump runners) are
+    ``settings.orphaned_pr_foreign_ignore_branch_prefixes`` (dependabot
+    bumps, release-please release PRs, pin-bump runners) are
     owned by other automation and are ignored outright: no ticket, no
     cap consumption — they are only logged as ``IGNORED_PREFIX``.
 

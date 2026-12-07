@@ -1505,7 +1505,6 @@ class TestForeignIgnoreBranchPrefixes:
 
     _AUTOMATION_BRANCHES = [
         "dependabot/pip/requests-2.32.0",
-        "renovate/major-pytest",
         "release-please--branches--main",
         "pin-bump/sweep",
         "bump/robotsix-modules-16bcb9aebf36",
