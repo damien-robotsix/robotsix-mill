@@ -11,6 +11,7 @@ Covers:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from tests.script_loader import load_script
@@ -221,6 +222,82 @@ def test_invariant5_ignores_fields_absent_from_example() -> None:
 
     drift = check_settings_value_parity(M, {}, exceptions=frozenset())
     assert drift == []
+
+
+def test_invariant5_detects_list_value_mismatch() -> None:
+    """A list-typed field whose JSON value differs from its default fires."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        patterns: list[str] = Field(default=["a", "b", "c"])
+
+    settings_example = {"patterns": ["a", "b"]}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert len(drift) == 1
+    assert "patterns" in drift[0]
+
+
+def test_invariant5_passes_when_list_values_match() -> None:
+    """No drift when the JSON list equals the model default element-wise."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        patterns: list[str] = Field(default=["a", "b", "c"])
+
+    settings_example = {"patterns": ["a", "b", "c"]}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert drift == []
+
+
+def test_invariant5_list_comparison_is_order_sensitive() -> None:
+    """A reordered JSON list fires — list parity compares in order."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        patterns: list[str] = Field(default=["a", "b"])
+
+    settings_example = {"patterns": ["b", "a"]}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert len(drift) == 1
+    assert "patterns" in drift[0]
+
+
+def test_invariant5_respects_list_exceptions() -> None:
+    """An intentional list divergence in the exception set is skipped."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        patterns: list[str] = Field(default=["a", "b"])
+
+    settings_example = {"patterns": ["a"]}
+    drift = check_settings_value_parity(
+        M, settings_example, exceptions=frozenset({"patterns"})
+    )
+    assert drift == []
+
+
+def test_invariant5_ignores_empty_list_default() -> None:
+    """An empty-list default is not a value-parity signal."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        patterns: list[str] = Field(default=[])
+
+    settings_example = {"patterns": ["a", "b"]}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert drift == []
+
+
+def test_real_blocked_auto_resume_patterns_list_parity() -> None:
+    """The committed template's blocked_auto_resume_patterns list equals the
+    model default element-wise — regression for the 15-vs-12-entry drift
+    (PR #3701) that the numeric-only invariant structurally skipped."""
+    from robotsix_mill.config import Settings
+
+    example = json.loads((_REPO_ROOT / "config" / "config.example.json").read_text())
+    expected = Settings.model_fields["blocked_auto_resume_patterns"].default
+    assert example["settings"]["blocked_auto_resume_patterns"] == expected
+    assert len(expected) == 15
 
 
 # ---------------------------------------------------------------------------

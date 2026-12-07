@@ -127,6 +127,9 @@ SECRETS_NOT_IN_EXAMPLE
 # scripts/check_config_sync.py (Invariant 5 value-parity tolerance);
 # vulture scans src/ only, so it cannot see the cross-tree usage.
 SETTINGS_VALUE_PARITY_EXCEPTIONS
+# SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS — same cross-tree usage as the
+# numeric value-parity allowlist above, but for list-valued defaults.
+SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS
 # Settings field consumed only dynamically via _ApiClient's api_attr string;
 # vulture (60% confidence) cannot trace getattr-based reads on BaseModel fields.
 github_api_url

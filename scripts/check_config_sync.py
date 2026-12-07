@@ -28,10 +28,12 @@ Invariants (each contributes drift lines; the run fails if any fire):
     4. Code-comment ``# Default N`` annotations match the actual
        ``Field(default=N)`` of the corresponding model field.
     5. For every ``Settings`` field whose ``Field.default`` is numeric
-       (int/float, excluding bool) and whose key appears in
-       ``config/config.example.json`` ``settings``, the committed JSON
-       value equals the model default, unless the field is listed in
-       ``_SETTINGS_VALUE_PARITY_EXCEPTIONS``.
+       (int/float, excluding bool) or a non-empty ``list`` and whose key
+       appears in ``config/config.example.json`` ``settings``, the
+       committed JSON value equals the model default (lists are compared
+       element-wise, order-sensitive), unless the field is listed in
+       ``_SETTINGS_VALUE_PARITY_EXCEPTIONS`` (numeric defaults) or
+       ``_SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS`` (list defaults).
 
 This script is meant to be invoked from the repo root (which CI and the
 ``validate-config-sync`` pre-commit hook both guarantee).
@@ -75,6 +77,9 @@ from robotsix_mill.config._sync_allowlists import (
 )
 from robotsix_mill.config._sync_allowlists import (
     SETTINGS_KEYS_NOT_IN_MODEL as _SETTINGS_KEYS_NOT_IN_MODEL,
+)
+from robotsix_mill.config._sync_allowlists import (
+    SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS as _SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS,
 )
 from robotsix_mill.config._sync_allowlists import (
     SETTINGS_VALUE_PARITY_EXCEPTIONS as _SETTINGS_VALUE_PARITY_EXCEPTIONS,
@@ -189,15 +194,18 @@ def check_settings_value_parity(
     settings_example: dict[str, object],
     exceptions: frozenset[str],
 ) -> list[str]:
-    """Invariant 5: numeric ``Field(default=…)`` values must equal the
-    corresponding ``config.example.json`` ``settings`` value.
+    """Invariant 5: numeric or list-valued ``Field(default=…)`` entries
+    must equal the corresponding ``config.example.json`` ``settings``
+    value.
 
     Only fields whose model default is a real number (``int`` or
     ``float``, excluding ``bool`` — a feature toggle is not an interval)
-    and whose key is present in the template are compared.  Absence from
-    the template is invariant 2's concern; a non-numeric template value
-    is not comparable and is skipped.  Fields in ``exceptions`` document
-    an intentional divergence and are ignored.
+    or a non-empty ``list`` (compared element-wise, order-sensitive) and
+    whose key is present in the template are compared.  Absence from the
+    template is invariant 2's concern; an incomparable template value (a
+    non-numeric JSON value next to a numeric default, or a non-list JSON
+    value next to a list default) is skipped.  Fields in ``exceptions``
+    document an intentional divergence and are ignored.
     """
 
     drift: list[str] = []
@@ -206,8 +214,12 @@ def check_settings_value_parity(
             continue
         default = field.default
         # bool subclasses int — exclude it so feature toggles are not
-        # compared as numbers.
-        if isinstance(default, bool) or not isinstance(default, (int, float)):
+        # compared as numbers.  Only literal non-empty list defaults are
+        # compared (an empty list or a default_factory is not a drift
+        # signal).
+        is_numeric = isinstance(default, (int, float)) and not isinstance(default, bool)
+        is_list = isinstance(default, list) and len(default) > 0
+        if not is_numeric and not is_list:
             continue
 
         if name in settings_example:
@@ -218,8 +230,11 @@ def check_settings_value_parity(
             continue  # not in template — invariant 2 owns absence
 
         json_value = settings_example[key]
-        if isinstance(json_value, bool) or not isinstance(json_value, (int, float)):
-            continue  # non-numeric template value — not comparable
+        if is_numeric:
+            if isinstance(json_value, bool) or not isinstance(json_value, (int, float)):
+                continue  # non-numeric template value — not comparable
+        elif not isinstance(json_value, list):
+            continue  # template value is not a list — not comparable
 
         if json_value != default:
             drift.append(
@@ -337,7 +352,9 @@ def collect_drift() -> list[str]:
     )
     drift += check_comment_defaults(Settings)
     drift += check_settings_value_parity(
-        Settings, settings_example, _SETTINGS_VALUE_PARITY_EXCEPTIONS
+        Settings,
+        settings_example,
+        _SETTINGS_VALUE_PARITY_EXCEPTIONS | _SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS,
     )
     return drift
 
