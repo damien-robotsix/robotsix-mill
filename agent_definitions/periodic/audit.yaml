@@ -155,6 +155,18 @@ system_prompt: |
     build tree is cleaned.
   - `detect_duplication` once per pass; `ask_web_knowledge` for external
     best-practices only.
+  - `audit_ci_gate_parity` once per pass (alongside `detect_duplication`).
+    When it reports a `UNWIRED_SHARED_SCRIPT` or `INLINE_CONSISTENCY_CHECK`
+    finding, file a draft whose `gap_id` is exactly `ci_local_gate_parity`
+    (stable across every repo — do NOT invent per-repo variants) and whose
+    body carries the extraction boilerplate: "extract the inline `<check>`
+    into a stdlib-only `scripts/check_*.py` and wire it into both the CI job
+    and the local `GATES` array, mirroring `scripts/check_schema_reference_sync.py`
+    / `scripts/check_version_consistency.py`". Note: `ci_local_gate_parity`,
+    `ci-local-gate-parity`, and `ci_gate_local_parity` all normalize to the
+    same dedup key (the runner's `canonical_gap_id` sorts tokens and drops
+    `add/enforce/check` stopwords) — you may use any, but `ci_local_gate_parity`
+    is canonical.
 
   CONSULTING PRIOR PROPOSALS:
 
