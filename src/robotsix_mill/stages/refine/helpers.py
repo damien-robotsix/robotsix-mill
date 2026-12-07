@@ -884,6 +884,29 @@ def _resolve_next_state(
             "auto-approve: APPROVE — operator already approved this ticket "
             "(human_issue_approval → ready); not re-gating"
         )
+    # Tag/branch-gated workflow gate: a spec that edits a workflow whose
+    # job/step runs only on a tag or release-branch push can never be
+    # validated by PR CI, so the auto-approve fast-path must refuse it and
+    # route to human approval (gap
+    # refine-do-not-autoapprove-tag-gated-ci-fix).  Mirrors the pre-refine
+    # gate in ``_triage`` so the exact robotsix-config failure mode (a CI
+    # fix to a ``refs/tags/``-gated job auto-approved and merged without a
+    # PR ever exercising it) cannot slip through either approval path.
+    if _ws is not None:
+        from ._triage import _tag_gated_workflow_target
+
+        repo_dir = getattr(_ws, "repo_dir", None)
+        if repo_dir is not None:
+            gated = _tag_gated_workflow_target(repo_dir, spec)
+            if gated:
+                return (
+                    State.HUMAN_ISSUE_APPROVAL,
+                    (
+                        "auto-approve: NEEDS_APPROVAL — tag/branch-gated "
+                        "workflow target: PR CI cannot validate this change "
+                        f"({gated})"
+                    ),
+                )
     # Deterministic auto-approve for sources whose drafts are
     # internal-only by construction.
     suspicious = False
