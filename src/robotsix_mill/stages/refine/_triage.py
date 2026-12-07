@@ -21,12 +21,17 @@ from ...core.states import State
 from ...core.text_noop import is_placeholder_ticket
 from ...core.workspace import Workspace
 from ..base import Outcome, StageContext
-from . import _reconcile
-from ._triage_fastpath import (  # noqa: F401 - re-exported
+from ._triage_fastpath import (  # re-exported via __all__
     _triage_outcome,
     _triage_skip_is_noop,
     split_child_fast_path,
 )
+
+# ``split_child_fast_path`` is imported here and re-exported so existing
+# call sites and tests keep resolving ``_triage.split_child_fast_path``
+# (see ``orchestration.py``).  Listed in ``__all__`` so linters/CodeQL
+# treat it as an intentional re-export rather than an unused import.
+__all__ = ["split_child_fast_path"]
 from .ci_tooling_policy import (
     CIToolingRoute,
     classify_ci_tooling_proposal,
@@ -866,6 +871,12 @@ def handle_triage_decision(
     Returns an :class:`Outcome` to short-circuit, or ``None`` to fall
     through to the full refine agent.
     """
+    # Imported here (not at module scope) to avoid a package-level import
+    # cycle: ``refine/__init__ -> core -> gates -> _triage`` — this module
+    # must not reach back into the ``refine`` package while it is still
+    # being initialised.
+    from . import _reconcile
+
     _reconcile.persist_triage_complexity(ws, triage)
 
     if triage.decision == "NO_CHANGE":

@@ -19,7 +19,6 @@ from ...core.states import State
 from ...core.text_noop import is_degenerate_body
 from ...core.workspace import Workspace
 from ..base import Outcome, StageContext
-from . import _reconcile, _result_paths
 
 # ---------------------------------------------------------------------------
 # SKIP -> NO_CHANGE classification
@@ -107,6 +106,12 @@ def _triage_outcome(
     ``resolved_outcome``, or a direct ``Outcome(state, reason)`` when
     *state* is provided).
     """
+    # Imported here (not at module scope) to avoid a package-level import
+    # cycle: ``refine/__init__ -> core -> gates -> _triage ->
+    # _triage_fastpath``, and this module must not reach back into the
+    # ``refine`` package while it is still being initialised.
+    from . import _reconcile, _result_paths
+
     (ws.artifacts_dir / "draft-original.md").write_text(
         draft if draft else "(title-only ticket, no body provided)",
         encoding="utf-8",
@@ -172,6 +177,8 @@ def split_child_fast_path(
     Returns an :class:`Outcome` to short-circuit, or ``None`` to fall
     through to the full pipeline.
     """
+    from . import _reconcile
+
     is_split_child = False
     if ticket.parent_id is not None:
         parent = ctx.service.get(ticket.parent_id)
