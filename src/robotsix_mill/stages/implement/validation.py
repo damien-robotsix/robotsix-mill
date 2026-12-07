@@ -45,9 +45,8 @@ from .validation_cleanup import (
     _spec_command_implies_path,
     _spec_names_path,
 )
-from .validation_scope_escalation import (  # noqa: F401 - re-exported
+from .validation_scope_escalation import (
     _operator_escalation_resolution,
-    _OperatorResolution,
     _spawn_scope_split_tickets,
 )
 
