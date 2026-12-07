@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from ..config import Settings
-from .models import SourceKind, Ticket
+from .models import SourceKind, Ticket, TicketKind
 from .service import TicketService
 from .states import State
 from .workspace import Workspace
@@ -823,3 +823,155 @@ def find_child_overlaps(
     except Exception:
         log.exception("dedup: find_child_overlaps failed")
         return [None] * len(child_titles)
+
+
+# ---------------------------------------------------------------------------
+# Drafting-stage partial-overlap dedup (pre-CREATE + classify broadening)
+# ---------------------------------------------------------------------------
+
+# Decision keywords the drafting stages must de-duplicate on (gap:
+# drafting-dedup-open-ticket-partial-overlap). Each cluster maps a
+# stable canonical id to a case-insensitive regex over the folded text,
+# so the same decision phrased differently ("split the test job" vs
+# "job_split") collapses onto one cluster and drives the overlap signal
+# independently of the ticket prose.
+_DECISION_KEYWORD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "digest-pin",
+        re.compile(r"digest[-\s]?pin|@sha256[:\-]|pin\s+.{0,40}\s+digest"),
+    ),
+    (
+        "job_split",
+        re.compile(
+            r"job[-\s]?split|split(?:ting)?\s+(?:the\s+)?(?:ci\s+)?(?:test\s+)?job"
+        ),
+    ),
+    (
+        "required-contexts",
+        re.compile(r"required\s+contexts?|branch\s+protection"),
+    ),
+    (
+        "reusable-migration",
+        re.compile(r"reusabl|migrat|fold(?:ing)?\s+.{0,40}\binto\b"),
+    ),
+)
+
+# Bare infrastructure filenames that name a change target but carry no
+# file extension, so the general path-token regex (which requires a
+# recognised extension) misses them — e.g. ``Dockerfile``.
+_BARE_TARGET_PATH_RE = re.compile(r"\bDockerfile(?:\.[A-Za-z0-9_-]+)?\b|\bMakefile\b")
+
+
+def extract_decision_keywords(text: str) -> set[str]:
+    """Return the canonical ids of the decision clusters found in *text*.
+
+    Stable canonical ids (``digest-pin``, ``job_split``,
+    ``required-contexts``, ``reusable-migration``) collapse differently
+    worded phrasings of the same decision onto one cluster.
+    """
+    folded = (text or "").casefold()
+    found: set[str] = set()
+    for keyword, pattern in _DECISION_KEYWORD_PATTERNS:
+        if pattern.search(folded):
+            found.add(keyword)
+    return found
+
+
+def target_paths(text: str) -> list[str]:
+    """Extract de-duplicated change-target paths from *text*.
+
+    Unions the general path-token extraction (e.g.
+    ``.github/workflows/ci.yml``, ``python-ci.yml``) with bare
+    infrastructure filenames that carry no extension (``Dockerfile``,
+    ``Makefile``) — the targets the drafting stages file on.
+    """
+    out = _extract_paths(text)
+    for m in _BARE_TARGET_PATH_RE.finditer(text or ""):
+        tok = m.group(0)
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
+def ticket_texts_overlap(
+    draft_title: str, draft_body: str, candidate_text: str
+) -> bool:
+    """True when *candidate_text* partly overlaps the draft.
+
+    *candidate_text* is a candidate ticket's title+description string.
+    The overlap signal is **partial** on purpose — the class the
+    gap-id / exact-title / near-exact-similarity checks miss: a shared
+    target path (same workflow file, same ``Dockerfile``) or a shared
+    decision keyword (digest-pin, job_split, required contexts, reusable
+    migration) between an open ticket and a would-be draft means the
+    draft re-files work an open ticket already covers, even when the
+    prose differs.  A candidate with no target path and no decision
+    keyword can never overlap.
+
+    Pure text predicate (no DB access) so the drafting pre-CREATE guard
+    and the classify-stage broadening share one definition.
+    """
+    extraction = f"{draft_title}\n{draft_body}"
+    draft_paths = target_paths(extraction)
+    draft_keywords = extract_decision_keywords(extraction)
+    if not draft_paths and not draft_keywords:
+        return False
+    shared_paths = set(draft_paths) & set(target_paths(candidate_text))
+    shared_keywords = draft_keywords & extract_decision_keywords(candidate_text)
+    return bool(shared_paths or shared_keywords)
+
+
+def find_open_ticket_overlaps(
+    service: TicketService,
+    board_id: str,
+    settings: Settings,
+    title: str,
+    body: str,
+    *,
+    exclude_ids: Collection[str] = (),
+    max_results: int | None = None,
+) -> list[Ticket]:
+    """Return OPEN tickets on *board_id* whose target overlaps the draft.
+
+    The drafting-stage pre-CREATE guard: a candidate overlaps when it
+    shares a target path (e.g. ``.github/workflows/ci.yml``,
+    ``Dockerfile``) or a decision keyword (digest-pin, job_split,
+    required contexts, reusable migration) with *title*/*body* per
+    :func:`ticket_texts_overlap`.
+
+    Candidates are non-terminal (``CLOSED`` / ``ERRORED`` excluded —
+    OPEN, PARKED/blocked, ``fixing_ci`` and every other in-flight state
+    counts: an open ticket already poses the decision) and of kind
+    *TASK* (EPIC rollups aggregate many findings and are not individual
+    work).  No recency window is applied: a ticket stays open until
+    resolved, so a new draft must not re-file it.
+
+    Best-effort: any query failure logs and returns ``[]`` so drafting
+    still proceeds (the guard must never block the pass).
+    """
+    extraction = f"{title}\n{body}"
+    draft_paths = target_paths(extraction)
+    draft_keywords = extract_decision_keywords(extraction)
+    if not draft_paths and not draft_keywords:
+        return []
+    try:
+        tickets = service.list(exclude_states=(State.CLOSED, State.ERRORED))
+    except Exception:
+        return []
+    out: list[Ticket] = []
+    for t in tickets:
+        if t.id in exclude_ids:
+            continue
+        if t.kind == TicketKind.EPIC:
+            continue
+        try:
+            desc = Workspace(
+                settings.workspaces_dir_for(board_id), t.id
+            ).read_description()
+        except Exception:
+            desc = ""
+        if ticket_texts_overlap(title, body, f"{t.title}\n{desc}"):
+            out.append(t)
+            if max_results is not None and len(out) >= max_results:
+                break
+    return out
