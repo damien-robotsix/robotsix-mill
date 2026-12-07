@@ -777,6 +777,7 @@ class TestRunWebKnowledge:
         assert out == "the answer"
         # The runner created the capture list and handed it to _make_tools.
         assert captured.get("persisted") == []
+
     def test_system_prompt_guards_persistence_budget(
         self, tmp_path, secrets_set, monkeypatch
     ):
