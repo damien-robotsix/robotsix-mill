@@ -129,6 +129,45 @@ def test_recurring_failures_collapse_into_one_group(tmp_path, monkeypatch):
     assert cands[0].kind == "bc_check"
 
 
+def test_restart_interrupted_runs_are_not_candidates(tmp_path, monkeypatch):
+    """A run the process restart killed mid-flight is stamped
+    RESTART_INTERRUPTED_ERROR — a deploy artifact, not a pass defect. It
+    must NOT surface as a run-health candidate, else a restart re-arms an
+    'interrupted by process restart' ticket on every deploy."""
+    from robotsix_mill.runtime.run_registry import RESTART_INTERRUPTED_ERROR
+
+    s = _settings(tmp_path)
+    now = datetime.now(UTC)
+    recent = (now - timedelta(hours=1)).isoformat()
+    entries = [
+        # Interrupted-by-restart run -> must be skipped.
+        {
+            "id": "1",
+            "kind": "bespoke:component_security_audit",
+            "started_at": recent,
+            "status": "error",
+            "error": RESTART_INTERRUPTED_ERROR,
+            "summary": "",
+        },
+        # Genuine defect -> still flagged.
+        {
+            "id": "2",
+            "kind": "bc_check",
+            "started_at": recent,
+            "status": "error",
+            "error": "real defect: YAML parse error",
+            "summary": "",
+        },
+    ]
+    _write_runs(tmp_path, "robotsix-mill", entries)
+    _one_repo(monkeypatch)
+
+    cands = rhr._collect_candidates(s)
+    assert len(cands) == 1
+    assert cands[0].kind == "bc_check"
+    assert "restart" not in cands[0].signature
+
+
 def test_reading_registries_is_read_only(tmp_path, monkeypatch):
     """Building the digest must NOT rewrite any runs.json — in particular a
     'running' entry is not reconciled to 'error' (which a second RunRegistry

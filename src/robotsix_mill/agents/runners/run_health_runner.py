@@ -47,6 +47,7 @@ from ...core.dedup import normalize
 from ...core.models import SourceKind
 from ...core.service import TicketService
 from ...core.states import State
+from ...runtime.run_registry import RESTART_INTERRUPTED_ERROR
 from .pass_runner import load_memory, persist_memory
 
 log = logging.getLogger("robotsix_mill.run_health")
@@ -138,6 +139,24 @@ def _normalize_signature(text: str) -> str:
     return normalize(s)[:80]
 
 
+def _is_restart_interrupted(entry: dict[str, Any]) -> bool:
+    """True if *entry* holds the restart-interruption stamp.
+
+    ``RunRegistry`` stamps any run that was in-flight when the process
+    stopped with ``RESTART_INTERRUPTED_ERROR`` — a deploy/restart
+    artifact, not a pass defect. Reflects the first-non-empty-line
+    comparison the errored-runs diagnostic check uses so both consumers
+    agree on what counts as an interruption.
+    """
+    for source in (entry.get("error"), entry.get("summary")):
+        if isinstance(source, str):
+            for line in source.splitlines():
+                stripped = line.strip()
+                if stripped:
+                    return stripped == RESTART_INTERRUPTED_ERROR
+    return False
+
+
 def _collect_candidates(settings: Settings) -> list[_Candidate]:
     """Read every board's registry, flag candidates, and group them by
     ``(kind, normalized signature)``.
@@ -155,6 +174,13 @@ def _collect_candidates(settings: Settings) -> list[_Candidate]:
             status = entry.get("status")
             # Running entries are in-flight, not candidates.
             if status not in ("ok", "error"):
+                continue
+            # A run the process restart killed mid-flight is stamped
+            # RESTART_INTERRUPTED_ERROR — a deploy artifact, not a pass
+            # defect. Skip it (as the errored-runs diagnostic check does)
+            # so a restart doesn't re-arm an "interrupted by process
+            # restart" run-health ticket on every deploy.
+            if status == "error" and _is_restart_interrupted(entry):
                 continue
             summary = entry.get("summary") or ""
             error = entry.get("error") or ""
