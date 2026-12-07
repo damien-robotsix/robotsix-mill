@@ -55,6 +55,7 @@ from .scanner_disposition import ScannerDisposition, resolve_scanner_disposition
 from .spec_validation import (
     _draft_has_complete_spec,
     _fast_path_scope_checks,
+    _parity_gate_blocks,
     _sync_check_gate_blocks,
 )
 
@@ -1061,6 +1062,28 @@ def handle_triage_decision(
             ticket.id,
             sync_check_block,
         )
+    # --- shared-adoption / parity-presumption gate ---
+    # A draft adopting a shared library / pre-commit hook / format (or
+    # demanding a parity check) cannot be APPROVEd from the fast-path's
+    # shallow reading: the fast-path never reads the target repo, so
+    # its "no behavior change / preserves parity / no external impact"
+    # assertion is unverified.  Live robotsix-linkedin (2026-10/11): the
+    # fast-path auto-approved swapping in a shared health router whose
+    # payload dropped the documented `auth_configured` field, and adding
+    # the check-secret-str hook whose SecretStr conversion broke
+    # empty-string-defaults/rollback config semantics — both escalated
+    # to BLOCKED after a 3-day implement ASK_USER.  Fall through to the
+    # full refine agent, whose prompt rule (agent_definitions/refine.yaml)
+    # enumerates and verifies each parity dimension before APPROVE can
+    # stand.
+    parity_gate_block = _parity_gate_blocks(f"{ticket.title}\n\n{draft}")
+    if parity_gate_block:
+        log.info(
+            "%s: shared-adoption/parity gate — matched %r; falling "
+            "through to the full refine agent for parity verification",
+            ticket.id,
+            parity_gate_block,
+        )
     if (
         draft.strip()
         and (
@@ -1068,6 +1091,7 @@ def handle_triage_decision(
             or (ticket.source == "ci" and _draft_has_complete_spec(draft))
         )
         and not sync_check_block
+        and not parity_gate_block
     ):
         # --- fast-path pre-checks: emptiness + scope ---
         scope_checks = _fast_path_scope_checks(draft)
