@@ -112,3 +112,18 @@ SETTINGS_VALUE_PARITY_EXCEPTIONS: frozenset[str] = frozenset(
         "trace_review_target_repo_id",
     }
 )
+
+# Settings fields whose ``Field(default=[...])`` is a non-empty list and
+# whose value in ``config/config.example.json`` ``settings``
+# intentionally DIFFERS from the model default, element-wise
+# (order-sensitive).  Invariant 5 (value parity) tolerates these
+# documented divergences instead of flagging them as drift.
+#
+# Currently empty: ``blocked_auto_resume_patterns`` is the only list
+# field with a literal non-empty ``Field(default=[...])`` and its
+# template value matches the model default — the 15-vs-12 entry drift
+# fixed in PR #3701 is now actively guarded by the list-value parity
+# check, not just a one-off regression test.  Add an entry here only
+# when a list field ships an intentional template divergence, with the
+# same "why" comment style the numeric entries above carry.
+SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS: frozenset[str] = frozenset()
