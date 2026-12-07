@@ -757,6 +757,20 @@ def test_example_config_is_container_ready():
     assert data["settings"]["api_host"] == "0.0.0.0"
 
 
+def test_example_blocked_auto_resume_patterns_match_model_default():
+    """The onboard template's ``blocked_auto_resume_patterns`` must match the
+    model default exactly. ``check_config_sync.py``'s value-parity invariant
+    is numeric-only, so a list default never reaches that comparison — this
+    regression pins the single field whose drift previously went undetected
+    (three OpenRouter-402 credit patterns were missing from the template,
+    leaving deployment-copied tickets permanently BLOCKED)."""
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    example_path = repo_root / "config" / "config.example.json"
+    data = json.loads(example_path.read_text())
+    example_patterns = data["settings"]["blocked_auto_resume_patterns"]
+    assert example_patterns == list(Settings().blocked_auto_resume_patterns)
+
+
 # ===========================================================================
 #  Packaged resource-dir fallback (skills_dir / language_instructions_dir)
 # ===========================================================================
