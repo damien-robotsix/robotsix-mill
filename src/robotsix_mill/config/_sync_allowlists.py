@@ -78,13 +78,14 @@ MODEL_FIELDS_NOT_IN_JSON_RATIONALES: dict[str, str] = {
 # ``config/config.example.json``.
 SECRETS_NOT_IN_EXAMPLE: frozenset[str] = frozenset()
 
-# Settings fields whose numeric value in ``config/config.example.json``
+# Settings fields whose value in ``config/config.example.json``
 # ``settings`` intentionally DIFFERS from the model ``Field(default=...)``.
 # Invariant 5 (value parity) tolerates these documented divergences instead
-# of flagging them as drift.  Each entry is an opt-in feature whose code
+# of flagging them as drift.  Most entries are opt-in features whose code
 # default is the real cadence but which the committed template ships
 # DISABLED (interval ``0``) so a fresh deployment does not silently start
-# running the state-mutating job until an operator opts in.  Each entry
+# running the state-mutating job until an operator opts in.  A couple are
+# non-numeric routing pins the template overrides the same way.  Each entry
 # documents WHY.
 SETTINGS_VALUE_PARITY_EXCEPTIONS: frozenset[str] = frozenset(
     {
@@ -101,5 +102,13 @@ SETTINGS_VALUE_PARITY_EXCEPTIONS: frozenset[str] = frozenset(
         # stale-branch cleanup — code default 86400; template ships 0
         #   (disabled): deletes remote branches, so it is opt-in.
         "stale_branch_cleanup_interval_seconds",
+        # trace-review draft routing — code default "" (empty → the
+        #   registry ``robotsix-mill`` entry when present, else legacy
+        #   source-repo routing); the template pins ``robotsix-mill`` so
+        #   mill-machinery findings never land on a per-repo board (see
+        #   docs/config/configuration.md).  Non-numeric, so the value-parity
+        #   check skips it mechanically; registered here so the intentional
+        #   divergence is documented in one authoritative place.
+        "trace_review_target_repo_id",
     }
 )
