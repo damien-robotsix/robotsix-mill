@@ -78,6 +78,13 @@ extracted package): no such in-repo copy exists.
   side effect — table registration, plugin discovery, signal wiring —
   is lost with no test-failure clue beyond missing tables or unbound
   handlers at runtime.
+- **Intra-package re-exports use `__all__`, not `# noqa: F401`.** For a
+  targeted re-export (making a moved symbol importable from its original
+  module path), declare the names in `__all__ = [...]` in the source
+  module — never `# noqa: F401`. CodeQL ignores noqa and flags unused
+  re-exports as py/unused-import; `__all__` declares them intentionally
+  re-exported. Reserve `# noqa: F401` for genuine side-effect imports
+  only.
 
 ## Board UI
 
