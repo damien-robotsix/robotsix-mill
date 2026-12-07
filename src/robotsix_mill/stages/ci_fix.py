@@ -243,6 +243,22 @@ def _extract_check_names(failing_summary: str) -> str:
     return result[:200]
 
 
+# Tokens that identify the linkcheck (lychee) job by its check name.
+_LINKCHECK_NAME_TOKENS = ("link", "lychee")
+
+
+def _is_linkcheck_check_name(name: str) -> bool:
+    """True when a failing check name is the linkcheck (lychee) job itself.
+
+    Deliberately broad ("link"/"lychee") — the caller pairs it with
+    ``is_transient_lychee_network_failure`` (which requires actual lychee
+    ``[ERR]``/``[TIMEOUT]`` output), so the combination pins the failure to
+    the linkcheck job without needing every repo's exact job name.
+    """
+    low = (name or "").lower()
+    return any(token in low for token in _LINKCHECK_NAME_TOKENS)
+
+
 def _emit_ci_failure_event(
     ticket: Ticket,
     ctx: StageContext,
@@ -1210,6 +1226,19 @@ class CIFixStage(Stage):
         if audit_outcome is not None:
             return audit_outcome
 
+        # Deterministic linkcheck-exclude pre-pass: a linkcheck job failing
+        # ONLY on external-host connection/timeout errors is a self-clearing
+        # upstream flake — append a documented per-URL ``--exclude`` to the
+        # ci.yml linkcheck job instead of an ad-hoc 'exclude' vs
+        # 'out-of-scope close' decision. No agent turn. Falls through to the
+        # agent when the ci.yml linkcheck exclusion list cannot be safely
+        # extended (the out-of-scope spawn still proposes the entry).
+        linkcheck_outcome = self._try_deterministic_linkcheck_exclude_pass(
+            ticket, ctx, repo_dir, branch, failing_summary, failing
+        )
+        if linkcheck_outcome is not None:
+            return linkcheck_outcome
+
         # Hard per-ticket cap on total agent invocations for the same failing
         # check-set.  Checked here — after the deterministic formatter pass, so
         # a cheap non-LLM fix does not consume the budget — and immediately
@@ -1551,6 +1580,117 @@ class CIFixStage(Stage):
             log.exception("%s: failed to write audit-remediation note", ticket.id)
         if not only_audit:
             return None
+        return self._finalize_success(ticket, ctx, repo_dir, branch)
+
+    def _try_deterministic_linkcheck_exclude_pass(
+        self,
+        ticket: Ticket,
+        ctx: StageContext,
+        repo_dir: str,
+        branch: str,
+        failing_summary: str,
+        failing: list[dict[str, Any]],
+    ) -> Outcome | None:
+        """Deterministically exclude flaky external hosts from the linkcheck job.
+
+        When the ONLY failing check is the linkcheck job reporting
+        external-host connection/timeout errors (lychee ``[ERR]`` network
+        error / ``[TIMEOUT]``) that survived transient re-runs — a
+        self-clearing upstream flake, NOT a broken link — append a documented
+        per-URL ``--exclude`` to the ci.yml linkcheck job's existing
+        exclusion list and push it, without spending an LLM cycle.  This is
+        the deterministic rule for the ad-hoc 'exclude' vs 'out-of-scope
+        close' split that stalled robotsix-standards linkcheck flakes for
+        hours (bd00 → PR #501 exclude; f199 → empty-diff close).
+
+        Returns ``Outcome`` when the deterministic pass pushed the exclusion
+        (short-circuiting the agent), or ``None`` to fall through — either
+        because the failure is not a linkcheck-only network flake, or the
+        ci.yml linkcheck job's exclusion list could not be safely located
+        (the caller then falls back to the out-of-scope lychee suggestion).
+        """
+        # Only when EVERY failing check is the linkcheck job — never sneak a
+        # workflow edit in while a real failure is still failing elsewhere.
+        if not failing or not all(
+            _is_linkcheck_check_name(chk.get("name", "")) for chk in failing
+        ):
+            return None
+        from .ci_transient import (
+            append_ci_linkcheck_excludes,
+            extract_lychee_failing_urls,
+            is_transient_lychee_network_failure,
+        )
+
+        if not is_transient_lychee_network_failure(failing_summary):
+            return None
+        urls = extract_lychee_failing_urls(failing_summary)
+        if not urls:
+            return None
+        ci_yml = Path(repo_dir) / ".github" / "workflows" / "ci.yml"
+        if not ci_yml.is_file():
+            return None
+        try:
+            text = ci_yml.read_text(encoding="utf-8")
+        except OSError:
+            log.warning(
+                "%s: could not read ci.yml for deterministic linkcheck exclude",
+                ticket.id,
+                exc_info=True,
+            )
+            return None
+        new_text, appended = append_ci_linkcheck_excludes(text, urls)
+        if not appended or new_text == text:
+            return None
+        try:
+            ci_yml.write_text(new_text, encoding="utf-8")
+        except OSError:
+            log.warning(
+                "%s: could not write ci.yml for deterministic linkcheck exclude",
+                ticket.id,
+                exc_info=True,
+            )
+            return None
+
+        repo = Path(repo_dir)
+        if not git_ops.has_changes(repo):
+            return None
+        remote_url = _resolve_remote_url(ctx.settings, ctx.repo_config)
+        token = github_push_token(ctx.settings, repo_config=ctx.repo_config)
+        joined = ", ".join(f"`{u}`" for u in urls)
+        try:
+            git_ops.commit_all(
+                repo,
+                "ci: exclude flaky external linkcheck host(s) from ci.yml "
+                "(automated ci-fix)",
+            )
+            git_ops.push_with_lease(repo, branch, remote_url, token)
+        except subprocess.SubprocessError:
+            log.warning(
+                "%s: deterministic linkcheck-exclude commit/push failed — "
+                "falling through to ci-fix agent",
+                ticket.id,
+                exc_info=True,
+            )
+            return None
+        try:
+            ctx.service.add_history_note(
+                ticket.id,
+                "**CI Fix Cycle**\n\n"
+                "Linkcheck job failed only on external-host connection/timeout "
+                "errors; deterministically appended per-URL `--exclude` entries "
+                f"for: {joined} to the ci.yml linkcheck job (no LLM cycle).",
+            )
+        except Exception:
+            log.exception(
+                "%s: failed to write deterministic linkcheck-exclude history note",
+                ticket.id,
+            )
+        log.info(
+            "%s: deterministic linkcheck exclude pushed for %s — returning "
+            "to merge poll",
+            ticket.id,
+            joined,
+        )
         return self._finalize_success(ticket, ctx, repo_dir, branch)
 
     def _ci_recovered_before_block(
@@ -2247,10 +2387,11 @@ class CIFixStage(Stage):
                 "\n**Suggested fix:** the lychee link check failed with a "
                 "network error / timeout that persisted across automatic "
                 "re-runs — a flaky external host, not a broken link. Add the "
-                "URL(s) below to the lychee exclude list (e.g. the "
-                "`exclude`/`--exclude` entries in `lychee.toml` or the "
-                "`.pre-commit-config.yaml` lychee hook args) rather than making "
-                f"a CI-pipeline change:{url_list}\n"
+                "URL(s) below to the linkcheck job's `--exclude` list in "
+                "`.github/workflows/ci.yml`, or the `exclude`/`--exclude` "
+                "entries in `lychee.toml` / the `.pre-commit-config.yaml` "
+                "lychee hook args, rather than making a CI-pipeline "
+                f"change:{url_list}\n"
             )
         # Implement/review on the spawned ticket cannot read the CI log —
         # carry the run URL, installed packages and failing-step tail so
