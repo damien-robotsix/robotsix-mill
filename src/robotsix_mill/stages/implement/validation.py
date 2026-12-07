@@ -47,6 +47,7 @@ from .validation_cleanup import (
 )
 from .validation_scope_escalation import (
     _operator_escalation_resolution,
+    _OperatorResolution,
     _spawn_scope_split_tickets,
 )
 
@@ -1239,7 +1240,9 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
         # A blocked → ready resume whose note confirms an escalated file
         # is in scope expands it deterministically instead of re-asking
         # the LLM (which only sees the spec and would re-escalate).
-        resolution = _operator_escalation_resolution(ctx.service, ticket.id)
+        resolution: _OperatorResolution | None = _operator_escalation_resolution(
+            ctx.service, ticket.id
+        )
         if resolution is not None:
             accepted = resolution.accepted_files()
             granted = [f for f in out_of_scope if f in accepted]
