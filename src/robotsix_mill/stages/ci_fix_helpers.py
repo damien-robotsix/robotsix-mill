@@ -1224,3 +1224,61 @@ def confirm_failure_on_target(
         f"`{target}` head {target_sha[:8]} fails the same check(s): "
         + ", ".join(common)
     )
+
+
+def target_head_green(
+    settings: Any,
+    repo_config: Any,
+    repo_dir: str,
+    failing: list[dict[str, Any]],
+    *,
+    target: str,
+) -> tuple[bool, str]:
+    """Return ``(True, evidence)`` when *target*'s head CI is green.
+
+    Positive, host-side evidence that a fix has already landed on the
+    target branch (``origin/main``): the branch tip's latest CI conclusion
+    is ``success``, so every check — including the *failing* check(s) this
+    ticket was raised for — passes on main.  Callers use this to close an
+    out-of-scope ci-fix ticket (and its parked chain) as no-change-needed
+    instead of parking behind a stale fix ticket that may be stuck BLOCKED
+    on an "unverified already fixed" loop.
+
+    Returns ``(False, reason)`` when the head is red/pending/unresolvable,
+    has no CI status, or the consultation itself fails — a caller must only
+    close a ticket as no-change on solid green evidence, never on "can't
+    tell".
+    """
+    from ..scm.forge import get_forge
+
+    names = ", ".join(
+        sorted({chk.get("name", "") for chk in failing if chk.get("name")})
+    )
+    try:
+        forge = get_forge(settings, repo_config=repo_config)
+    except Exception:
+        return False, "could not build forge to consult target CI"
+
+    target_sha = _current_target_head_sha(forge, target)
+    if target_sha is None:
+        try:
+            target_sha = git_ops.remote_branch_sha(Path(repo_dir), target)
+        except Exception:
+            return False, f"`{target}` head could not be resolved"
+    if target_sha is None:
+        return False, f"`{target}` head could not be resolved"
+
+    try:
+        target_ci = forge.commit_ci_conclusion(sha=target_sha)
+    except Exception:
+        return False, (
+            f"failed to read CI conclusion for `{target}` ({target_sha[:8]})"
+        )
+    if target_ci is None:
+        return False, f"no CI status available for `{target}` ({target_sha[:8]})"
+
+    conclusion = target_ci.get("conclusion")
+    if conclusion == "success":
+        base = f"`{target}` head {target_sha[:8]} CI is green"
+        return True, f"{base} (failing check(s): {names})" if names else base
+    return False, f"`{target}` head {target_sha[:8]} CI is {conclusion or 'unknown'}"
