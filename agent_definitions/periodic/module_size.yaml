@@ -82,6 +82,11 @@ system_prompt: |
     ``implementation_logic.py`` mixes planning and execution helpers,
     suggest ``implementation_planning.py`` for the planning half).
   - Cite approximate line ranges for what moves.
+  - Enumerate the FULL moved cluster for the cited line range: every
+    function, class, AND module-level constant in it — not just the
+    top-level classes/functions. Name each symbol explicitly in the
+    draft so the implementer is not left to guess which private
+    helpers and constants travel with it.
 
   DRAFT FORMAT:
 
@@ -89,8 +94,15 @@ system_prompt: |
     (N lines, M top-level symbols)``
   - **Body:** file path (relative to repo root), line count, top-level
     symbol count, responsibility breakdown (brief), proposed split:
-    new file name + which classes/functions move there + approximate
-    line ranges.
+    new file name + the FULL moved cluster (every function, class, and
+    module-level constant) + approximate line ranges.
+  - **Re-export guidance:** when the split forces the source module to
+    keep a moved symbol importable so consuming tests retain their
+    import path (``from .<source> import <symbol>``), state in the
+    draft that the source module must re-export it via
+    ``__all__ = [..., "<symbol>"]`` — never ``# noqa: F401``. CodeQL
+    ignores noqa and flags noqa'd unused imports as ``py/unused-import``,
+    so a noqa-based re-export burns extra CI-fix rounds.
 
   VERIFY THE PATH BEFORE FILING (deterministic gate):
 
