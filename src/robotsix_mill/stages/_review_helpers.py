@@ -532,6 +532,169 @@ def _enforce_approval_constraint_pins(
     return verdict
 
 
+# --- extraction control-flow preservation ----------------------------------
+#
+# Ticket mill-extraction-preserve-control-flow: when a diff's stated purpose
+# is a pure extraction/refactor (moving a duplicated block into a helper, no
+# behaviour change), a control-flow statement (`return` / `break` / `continue`)
+# that terminated the original block MUST survive at every replacement call
+# site (e.g. `return helper(...)`), not `helper(...)`. Inside the helper the
+# `return` only exits the helper — so dropping it at the call site silently
+# lets the caller continue past the block. This is a correctness regression,
+# not a cosmetic cleanup, and review must flag it deterministically rather
+# than trust the LLM to notice. (Observed on robotsix-website: the triplicated
+# required-field error block was extracted into `failRequired(...)` but the
+# trailing `return` was dropped, letting the submit handler POST incomplete
+# data; fixed to `return failRequired(...)` at all three call sites.)
+
+_FUNC_DEF_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\("
+)
+_ARROW_DEF_RE = re.compile(
+    r"^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\("
+)
+_FUNC_ASSIGN_RE = re.compile(
+    r"^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?function\s*\("
+)
+_PY_DEF_RE = re.compile(r"^\s*def\s+([A-Za-z_]\w*)\s*\(")
+
+_CF_STMT_RE = re.compile(r"^\s*(?:return|break|continue)\b")
+_BARE_CALL_RE = re.compile(r"^\s*([A-Za-z_$][\w$]*)\s*\(")
+
+
+def _introduced_helpers(diff: str) -> set[str]:
+    """Names of helper functions newly defined by added diff lines."""
+    helpers: set[str] = set()
+    for line in diff.splitlines():
+        if not line.startswith("+") or line.startswith("+++"):
+            continue
+        content = line[1:]
+        m = (
+            _FUNC_DEF_RE.match(content)
+            or _ARROW_DEF_RE.match(content)
+            or _FUNC_ASSIGN_RE.match(content)
+            or _PY_DEF_RE.match(content)
+        )
+        if m:
+            helpers.add(m.group(1))
+    return helpers
+
+
+def _extraction_control_flow_drops(diff: str) -> list[tuple[str, str, str]]:
+    """Detect extraction diffs that dropped a caller control-flow edge.
+
+    Returns ``(file, helper, bare_call)`` triples — one per hunk where a
+    newly-introduced helper is called as a bare statement (``helper(...)``,
+    no ``return``/``break``/``continue`` prefix) in a hunk whose removed
+    lines contained a ``return``/``break``/``continue`` statement.
+
+    The check is deliberately conservative: it only fires when (a) the diff
+    actually introduces a helper (an extraction signal) AND (b) the added
+    call line starts directly with the helper name (so ``return helper(...)``
+    is correctly NOT flagged) AND (c) the same hunk's removed lines contain a
+    control-flow statement.
+    """
+    helpers = _introduced_helpers(diff)
+    if not helpers:
+        return []
+    drops: list[tuple[str, str, str]] = []
+    cur_file = ""
+    cur_removed: list[str] = []
+    cur_added: list[str] = []
+
+    def _flush() -> None:
+        _flush_extraction_hunk(drops, helpers, cur_file, cur_removed, cur_added)
+        _reset()
+
+    def _reset() -> None:
+        nonlocal cur_removed, cur_added
+        cur_removed, cur_added = [], []
+
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            _flush()
+            cur_file = line[4:].strip().removeprefix("b/")
+        elif line.startswith("@@"):
+            _flush()
+        elif line.startswith("+") and not line.startswith("+++"):
+            cur_added.append(line[1:])
+        elif line.startswith("-") and not line.startswith("---"):
+            cur_removed.append(line[1:])
+    _flush()
+    return drops
+
+
+def _flush_extraction_hunk(
+    drops: list[tuple[str, str, str]],
+    helpers: set[str],
+    cur_file: str,
+    cur_removed: list[str],
+    cur_added: list[str],
+) -> None:
+    """Check one diff hunk for a dropped caller control-flow edge.
+
+    Called by :func:`_extraction_control_flow_drops` at every hunk boundary.
+    If the removed lines contained a ``return``/``break``/``continue`` and an
+    added line calls a newly-introduced helper as a bare statement, record a
+    ``(file, helper, bare_call)`` drop.
+    """
+    if not (cur_removed or cur_added):
+        return
+    if any(_CF_STMT_RE.match(line) for line in cur_removed):
+        for line in cur_added:
+            m = _BARE_CALL_RE.match(line)
+            if m and m.group(1) in helpers:
+                drops.append((cur_file, m.group(1), line.strip()))
+                break
+
+
+def _enforce_extraction_control_flow(
+    verdict: ReviewVerdict, diff: str
+) -> ReviewVerdict:
+    """Force REQUEST_CHANGES when an extraction dropped a caller control flow.
+
+    Ticket mill-extraction-preserve-control-flow: extracting a duplicated
+    block into a helper and calling it bare (``helper(...)``) where the
+    original block ended in ``return``/``break``/``continue`` silently changes
+    behaviour. Deterministically flag such diffs instead of letting the LLM
+    review pass them as cosmetic cleanup. Mutates and returns *verdict*.
+    """
+    drops = _extraction_control_flow_drops(diff)
+    if not drops:
+        return verdict
+    asks: list[ReviewAsk] = []
+    for file, helper, bare_call in drops:
+        asks.append(
+            ReviewAsk(
+                title=f"Preserve control flow when calling {helper}"[:80],
+                description=(
+                    f"`{file}` calls the newly-extracted helper `{helper}` as "
+                    f"a bare statement `{bare_call}` in a hunk whose removed "
+                    "lines contained a `return`/`break`/`continue` that "
+                    "terminated the original block. Inside the helper that "
+                    "statement only exits the helper — the caller now "
+                    "continues past it and behaviour changes silently. Prefix "
+                    "the call with the same control-flow keyword at every "
+                    "replacement call site (e.g. `return helper(...)`), or "
+                    "prove the drop is behaviour-preserving."
+                ),
+                files_touched=[file],
+            )
+        )
+    header = (
+        "Extraction dropped a caller control-flow edge: a block moved into "
+        "a helper was replaced by a bare call where the original ended in "
+        "`return`/`break`/`continue`. The control-flow statement must be "
+        "preserved at each call site (`return helper(...)`), or the caller "
+        "continues past the block (see request_changes entries below)."
+    )
+    verdict.verdict = "REQUEST_CHANGES"
+    verdict.auto_merge_eligible = False
+    verdict.request_changes = asks + list(verdict.request_changes)
+    verdict.comments = f"{header}\n\n{verdict.comments}" if verdict.comments else header
+    return verdict
+
+
 def _validate_action_refs(
     action_refs: list[tuple[str, str, str, str]],
 ) -> list[dict[str, str]]:

@@ -36,6 +36,7 @@ from ._review_helpers import (
     _detect_convergence,
     _diff_fingerprint,
     _enforce_approval_constraint_pins,
+    _enforce_extraction_control_flow,
     _file_in_scope,  # noqa: F401 — re-export for test imports
     _gaps_already_addressed,
     _load_file_map,
@@ -214,6 +215,14 @@ class ReviewStage(Stage):
             + dm.reusable_workflow_refs,
             dm.gh_token,
         )
+
+        # 5c. Extraction must preserve caller control-flow edges (ticket
+        # mill-extraction-preserve-control-flow): a block moved into a helper
+        # and called bare where the original ended in return/break/continue
+        # silently changes behaviour. Deterministic check, whatever the LLM
+        # verdict — dropping a control-flow statement is a correctness
+        # regression, not a cosmetic cleanup.
+        verdict = _enforce_extraction_control_flow(verdict, dm.diff)
 
         # 6. Persist review artifact.
         ws.artifacts_dir.joinpath("review.md").write_text(
