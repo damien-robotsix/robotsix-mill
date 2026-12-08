@@ -38,14 +38,16 @@ memory ledger.
 from __future__ import annotations
 
 import fnmatch
+import json
 import logging
 import re
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ...config import get_repos_config, target_branch_for
 from ...core.models import SourceKind, TicketEvent
 from ...core.service import TicketService
-from ...core.states import DONE_OR_CLOSED
+from ...core.states import DONE_OR_CLOSED, State
 from ...scm.forge import get_forge
 from .timeout_escalation_runner import _boards_to_scan
 
@@ -706,12 +708,121 @@ def _process_board(
             counts["closed"] += 1
         else:
             counts["skipped"] += 1
+            # A ``CI failure on <target>`` ticket still red after the
+            # approval-staleness threshold is the root CI debt: re-notify the
+            # operator so main stops silently gating the backlog.
+            try:
+                if _escalate_stuck_approval(settings, service, repo_config, t):
+                    counts["escalated"] += 1
+            except Exception:
+                log.exception("ci_auto_close: escalation check failed for %s", t.id)
+
+
+# Marker file under ``data_dir`` tracking which stuck-in-approval tickets have
+# already been escalated, so the auto-close pass re-notifies each one at most
+# once (mirrors the repo_setting_block escalation dedup pattern).
+_ESCALATION_MARKER_FILE = "ci_stuck_approval_escalations.json"
+
+
+def _escalation_marker_path(settings: Settings) -> Any:
+    return settings.data_dir / _ESCALATION_MARKER_FILE
+
+
+def _load_escalated(settings: Settings) -> set[str]:
+    try:
+        data = json.loads(_escalation_marker_path(settings).read_text())
+    except Exception:
+        return set()
+    if not isinstance(data, dict):
+        return set()
+    return {k for k, v in data.items() if isinstance(v, dict)}
+
+
+def _record_escalated(settings: Settings, ticket_id: str) -> None:
+    path = _escalation_marker_path(settings)
+    try:
+        data = json.loads(path.read_text()) if path.exists() else {}
+        if not isinstance(data, dict):
+            data = {}
+        data[ticket_id] = {"at": datetime.now(UTC).isoformat()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+    except Exception:
+        log.warning("ci_auto_close: could not persist escalation marker", exc_info=True)
+
+
+def _escalate_stuck_approval(  # noqa: C901 — sequential static guards (state/branch/age/dedup), each with its own skip
+    settings: Settings, service: TicketService, repo_config: Any, ticket: Any
+) -> bool:
+    """Re-notify the operator when a ``CI failure on <target>`` ticket has sat
+    in ``human_issue_approval`` while the target branch stayed red longer than
+    ``ci_stuck_approval_escalate_days``.
+
+    A single parked root-CI-failure ticket leaves ``main`` red and blocks the
+    entire merge backlog (observed on robotsix-cost-monitor 2026-11→12: one
+    pip-audit CVE ticket sat in human approval 24+ days while 10+
+    review-approved PRs could not merge). Refine short-circuits an
+    unactionable body to ``human_issue_approval`` and never fixes it, so this
+    re-prompt surfaces the root CI debt instead of letting blocked PRs
+    accumulate. Fires at most once per ticket (marker file under
+    ``data_dir``); returns True when an escalation was sent this pass.
+    """
+    if ticket.state != State.HUMAN_ISSUE_APPROVAL or ticket.source != SourceKind.CI:
+        return False
+    try:
+        body = service.workspace(ticket).read_description() or ""
+    except Exception:
+        body = ""
+    wf, branch, _ = _parse_workflow_branch(ticket, body)
+    if not wf or not branch:
+        return False
+    try:
+        if branch != target_branch_for(settings, repo_config):
+            return False
+    except Exception:
+        return False
+    created = _failing_created_at(body)
+    if not created:
+        return False
+    try:
+        run_at = datetime.fromisoformat(created)
+        if run_at.tzinfo is None:
+            run_at = run_at.replace(tzinfo=UTC)
+    except ValueError:
+        return False
+    red_days = (datetime.now(UTC) - run_at).days
+    if red_days < settings.ci_stuck_approval_escalate_days:
+        return False
+    if ticket.id in _load_escalated(settings):
+        return False
+
+    from ...notify.user_chat import escalate_to_user_chat
+
+    message = (
+        f"OPERATOR ESCALATION — CI failure ticket {ticket.id} "
+        f"(`{wf}` on {branch}) has sat in human approval while the branch "
+        f"stayed red {red_days} days, blocking the merge backlog "
+        "(review-approved PRs cannot merge on a red target). Revisit the root "
+        "CI debt — see the run link / first error in the ticket — instead of "
+        "letting blocked PRs accumulate."
+    )
+    if escalate_to_user_chat(
+        message,
+        severity="warning",
+        category="ci_failure_stuck",
+        dedup_key=f"ci_failure_stuck:{ticket.id}",
+    ):
+        log.info("ci_auto_close: escalated stuck %s to operator", ticket.id)
+    else:
+        log.warning("ci_auto_close: no user_chat channel; %s", message)
+    _record_escalated(settings, ticket.id)
+    return True
 
 
 def run_ci_auto_close(settings: Settings) -> dict[str, Any]:
     """One ci auto-close pass over every board's non-terminal ci tickets.
 
-    Returns ``{"closed": N, "checked": N, "skipped": N}``.
+    Returns ``{"closed": N, "checked": N, "skipped": N, "escalated": N}``.
     """
     # Map board_id -> repo_config so each ticket's forge has the right identity.
     repo_by_board: dict[str, Any] = {}
@@ -722,7 +833,7 @@ def run_ci_auto_close(settings: Settings) -> dict[str, Any]:
     except Exception:
         log.exception("ci_auto_close: could not load repos config")
 
-    counts = {"closed": 0, "checked": 0, "skipped": 0}
+    counts = {"closed": 0, "checked": 0, "skipped": 0, "escalated": 0}
     for board_id in _boards_to_scan(settings):
         rc = repo_by_board.get(board_id)
         if rc is None:

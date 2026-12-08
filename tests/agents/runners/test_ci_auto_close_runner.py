@@ -5,6 +5,8 @@ Real :class:`TicketService` on a ``tmp_path`` SQLite DB; forge is mocked.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import robotsix_mill.config as _cfg
 from robotsix_mill.agents.runners import ci_auto_close_runner as car
 from robotsix_mill.config import (
@@ -1244,3 +1246,132 @@ def test_workflow_path_deleted_never_guesses():
         )
         is False
     )
+
+
+# --- stuck-in-approval root-CI escalation ---------------------------------
+# A ``CI failure on main`` ticket parked in human_issue_approval while main
+# stays red blocks the whole merge backlog (robotsix-cost-monitor 2026-11→12:
+# one pip-audit CVE ticket parked 24+ days while 10+ review-approved PRs could
+# not merge). The auto-close pass re-notifies the operator once per ticket.
+
+
+def _stuck_escalation_setup(tmp_path, monkeypatch, branch="main", created=None):
+    """Build settings/service with a fake forge whose only run is the failing
+    one, and monkeypatch the user_chat escalation to record calls."""
+    settings, service = _prepare(
+        tmp_path,
+        monkeypatch,
+        runs=[
+            {
+                "name": "ci / tests",
+                "head_sha": "abc123",
+                "conclusion": "failure",
+                "id": 100,
+                "html_url": "https://x/run/100",
+                "created_at": "2026-09-01T00:00:00Z",
+            }
+        ],
+    )
+    calls = []
+
+    def _fake_escalate(message, *, severity=None, category=None, dedup_key=None):
+        calls.append((message, severity, category, dedup_key))
+        return True
+
+    monkeypatch.setattr(
+        "robotsix_mill.notify.user_chat.escalate_to_user_chat", _fake_escalate
+    )
+    if created is None:
+        t = _ci_ticket(
+            service,
+            settings,
+            f_sha="abc123",
+            branch=branch,
+            state=State.HUMAN_ISSUE_APPROVAL,
+        )
+    else:
+        # Build a ticket with a custom (e.g. recent) failing-run timestamp.
+        body = (
+            "**Workflow:** ci / tests\n**Path:** .github/workflows/ci.yml\n"
+            f"**Branch:** {branch}\n**Run:** [100](https://x/run/100)\n"
+            f"**Commit:** `abc123`\n**Created:** {created}\n\nlogs..."
+        )
+        t = service.create(
+            title=f"CI failure: ci / tests on {branch}",
+            description=body,
+            source=SourceKind.CI,
+        )
+        service.transition(t.id, State.HUMAN_ISSUE_APPROVAL)
+        t = service.get(t.id)
+    return settings, service, calls, t
+
+
+def test_stuck_human_approval_main_red_escalates_once(tmp_path, monkeypatch):
+    settings, service, calls, t = _stuck_escalation_setup(tmp_path, monkeypatch)
+
+    result = _run(settings)
+    assert result["closed"] == 0
+    assert result["escalated"] == 1
+    assert len(calls) == 1
+    msg, severity, category, dedup_key = calls[0]
+    assert severity == "warning"
+    assert category == "ci_failure_stuck"
+    assert dedup_key == f"ci_failure_stuck:{t.id}"
+    assert "OPERATOR ESCALATION" in msg
+
+    # Second pass: already escalated → no repeat notification.
+    result2 = _run(settings)
+    assert result2["escalated"] == 0
+    assert len(calls) == 1
+
+
+def test_recent_red_approval_not_escalated(tmp_path, monkeypatch):
+    # Failing run is younger than the staleness threshold → not the root CI
+    # debt yet; no escalation.
+    recent = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    settings, service, calls, _t = _stuck_escalation_setup(
+        tmp_path, monkeypatch, created=recent
+    )
+
+    result = _run(settings)
+    assert result["escalated"] == 0
+    assert calls == []
+
+
+def test_stuck_approval_non_target_branch_not_escalated(tmp_path, monkeypatch):
+    # A failure on a non-target branch does not gate the merge backlog.
+    settings, service, calls, _t = _stuck_escalation_setup(
+        tmp_path, monkeypatch, branch="release/v1.2"
+    )
+
+    result = _run(settings)
+    assert result["escalated"] == 0
+    assert calls == []
+
+
+def test_stuck_draft_red_not_escalated(tmp_path, monkeypatch):
+    # Only human_issue_approval tickets trigger the re-notification.
+    settings, service = _prepare(
+        tmp_path,
+        monkeypatch,
+        runs=[
+            {
+                "name": "ci / tests",
+                "head_sha": "abc123",
+                "conclusion": "failure",
+                "id": 100,
+                "html_url": "https://x/run/100",
+                "created_at": "2026-09-01T00:00:00Z",
+            }
+        ],
+    )
+    calls = []
+    monkeypatch.setattr(
+        "robotsix_mill.notify.user_chat.escalate_to_user_chat",
+        lambda message, **kw: calls.append(message) or True,
+    )
+    _ci_ticket(service, settings, f_sha="abc123", state=State.DRAFT)
+
+    result = _run(settings)
+    assert result["escalated"] == 0
+    assert calls == []

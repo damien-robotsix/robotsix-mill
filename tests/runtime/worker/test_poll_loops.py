@@ -13,6 +13,7 @@ from robotsix_mill.runtime.worker.poll_loops import PollLoopsMixin
 from robotsix_mill.runtime.worker.poll_loops_ci import (
     _CI_LOG_EMBED_MAX_CHARS,
     _ci_log_body_parts,
+    _first_error_excerpt,
 )
 from robotsix_mill.runtime.worker.poll_loops_dependabot import (
     _dependabot_body,
@@ -936,6 +937,40 @@ class TestCiLogBodyParts:
         assert len(embedded) == _CI_LOG_EMBED_MAX_CHARS
         assert embedded.endswith("step output line 4999")
         assert len("\n".join(parts)) < 25_000
+        # No error signature anywhere in the log → no first-error block.
+        assert not any("**First error:**" in p for p in parts)
+
+    def test_first_error_prepended_when_truncation_drops_it(self):
+        # A concrete cause (here an audit advisory) sits far above the
+        # last-20K tail; naive tail-truncation would drop it and leave refine
+        # with an unactionable tail (auto-approve gate 6 → parked ticket →
+        # branch stays red). The first-error excerpt must survive truncation.
+        logs = (
+            "2026-11-14T10:00:00Z ##[error]certifi 2024.2.2 GHSA-248v-346w-9cwc\n"
+            + "\n".join(
+                f"2026-11-14T10:00:{i % 60:02d}Z benign step output {i}"
+                for i in range(5000)
+            )
+        )
+        assert len(logs) > _CI_LOG_EMBED_MAX_CHARS
+        parts = _ci_log_body_parts(logs, self._ansi_re)
+        body = "\n".join(parts)
+        assert "**First error:** `certifi 2024.2.2 GHSA-248v-346w-9cwc`" in body
+        # The kept tail is still the bounded last-N chars.
+        assert len(parts[-2]) == _CI_LOG_EMBED_MAX_CHARS
+        assert parts[-2].endswith("benign step output 4999")
+
+    def test_first_error_excerpt_skips_boilerplate(self):
+        # Job headers / GitHub group framing are not "errors" — the first
+        # meaningful error is the audit advisory line.
+        logs = (
+            "### Job: Tests (id=7) — failing step: Audit dependencies\n"
+            "##[group]Set up job\n"
+            "##[command]pip-audit\n"
+            "certifi 2024.2.2 GHSA-248v-346w-9cwc\n"
+        )
+        assert _first_error_excerpt(logs) == "certifi 2024.2.2 GHSA-248v-346w-9cwc"
+        assert _first_error_excerpt("### Job: Tests (id=7)\n##[group]x\n") is None
 
     def test_failing_step_named_in_body(self):
         logs = (

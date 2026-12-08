@@ -632,6 +632,21 @@ class _PeriodicSettings(BaseModel):
             "changed on main since is treated as stale."
         ),
     )
+    # Stuck-in-approval escalation (runners/ci_auto_close_runner.py): a
+    # ``CI failure: <workflow> on <target>`` ticket parked in
+    # ``human_issue_approval`` while the target branch stays red past this
+    # many days is the root CI debt gating the whole merge backlog — the
+    # auto-close pass re-notifies the operator once so it stops silently
+    # blocking review-approved PRs (robotsix-cost-monitor 2026-11→12).
+    ci_stuck_approval_escalate_days: int = Field(
+        default=5,
+        ge=1,
+        description=(
+            "Days a CI-failure ticket may sit in human approval while its "
+            "target branch stays red before ci_auto_close re-notifies the "
+            "operator once."
+        ),
+    )
     # Tag-triggered workflow scan (runtime/worker/poll_loops_ci.py): release
     # publish workflows run on ``push: tags: ['v*']``, never on main, so a red
     # release job was invisible to the default-branch scan.
