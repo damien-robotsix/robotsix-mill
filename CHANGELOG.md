@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.25.4](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.3...v0.25.4) (2026-12-07)
+
+
+### Bug Fixes
+
+* bespoke:component-security-audit on robotsix-website interrupted by process restart (2×, last 12-07) — restart re-arm (20261207T150956Z-bespoke-component-security-audit-on-robo-d3c2) ([#3707](https://github.com/damien-robotsix/robotsix-mill/issues/3707)) ([f1e02af](https://github.com/damien-robotsix/robotsix-mill/commit/f1e02afdba3ac7ab83508ffa0cebc558b184f830))
+* ci_fix: out-of-scope tickets park forever behind a stale blocked fix ticket even when the failing check is already green at origin/main HEAD (20261202T185720Z-ci-fix-out-of-scope-tickets-park-forever-f245) ([#3689](https://github.com/damien-robotsix/robotsix-mill/issues/3689)) ([29ea636](https://github.com/damien-robotsix/robotsix-mill/commit/29ea63639f13ef2b90e52a2e65863c5ef4affefe))
+* Extend check_config_sync.py invariant 5 to compare list-valued settings defaults against config.example.json (add list-divergence allowlist) (20261207T130229Z-extend-check-config-sync-py-invariant-5-e680) ([#3704](https://github.com/damien-robotsix/robotsix-mill/issues/3704)) ([fcef757](https://github.com/damien-robotsix/robotsix-mill/commit/fcef757f869bc215be937119870802041ad6118c))
+* module_curator: verify advisory 'path no longer exists' premise flags against live HEAD and reference count before attaching them to tickets (20261125T012800Z-module-curator-verify-advisory-path-no-l-fcaf) ([#3679](https://github.com/damien-robotsix/robotsix-mill/issues/3679)) ([4d0b0e1](https://github.com/damien-robotsix/robotsix-mill/commit/4d0b0e1bbd478b0585f24b0a4b13d942ce2f34f2))
+* survey source: skip re-filing a conformance gap already covered by an open ticket with the same meta-gap-id (20261124T135219Z-survey-source-skip-re-filing-a-conforman-e5c3) ([#3674](https://github.com/damien-robotsix/robotsix-mill/issues/3674)) ([cfb1b7f](https://github.com/damien-robotsix/robotsix-mill/commit/cfb1b7f55155687200a14e44582c78ebacb6aa58))
+* trace-review: 2 finding(s) for trace `0dea0fda` (session: robotsix-cost-monitor · audit-20261124T102908Z-b524776f) (20261124T230132Z-trace-review-2-finding-s-for-trace-0dea0-3970) ([#3677](https://github.com/damien-robotsix/robotsix-mill/issues/3677)) ([b6f732e](https://github.com/damien-robotsix/robotsix-mill/commit/b6f732e8ebc985c169bb19d80e01997cd1a314da))
+* trace-review: 2 finding(s) for trace `bee8590d` (session: robotsix-cost-monitor · survey-20261123T141417Z-f4a0af0b) (20261123T200401Z-trace-review-2-finding-s-for-trace-bee85-5128) ([#3671](https://github.com/damien-robotsix/robotsix-mill/issues/3671)) ([b8e58cf](https://github.com/damien-robotsix/robotsix-mill/commit/b8e58cfacef7e0e754583b376f21fea9380268af))
+
 ## [0.25.3](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.2...v0.25.3) (2026-11-21)
 
 
