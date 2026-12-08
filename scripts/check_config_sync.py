@@ -28,12 +28,15 @@ Invariants (each contributes drift lines; the run fails if any fire):
     4. Code-comment ``# Default N`` annotations match the actual
        ``Field(default=N)`` of the corresponding model field.
     5. For every ``Settings`` field whose ``Field.default`` is numeric
-       (int/float, excluding bool) or a non-empty ``list`` and whose key
-       appears in ``config/config.example.json`` ``settings``, the
-       committed JSON value equals the model default (lists are compared
-       element-wise, order-sensitive), unless the field is listed in
-       ``_SETTINGS_VALUE_PARITY_EXCEPTIONS`` (numeric defaults) or
-       ``_SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS`` (list defaults).
+       (int/float, excluding bool), a non-empty ``list``, or a
+       ``str``/``pathlib.Path`` and whose key appears in
+       ``config/config.example.json`` ``settings``, the committed JSON
+       value equals the model default (lists are compared element-wise,
+       order-sensitive; string/Path defaults are compared via
+       ``str(default)``), unless the field is listed in
+       ``_SETTINGS_VALUE_PARITY_EXCEPTIONS`` (numeric/string/Path) or
+       ``_SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS`` (list).  Bool and
+       tuple-valued defaults are never compared.
 
 This script is meant to be invoked from the repo root (which CI and the
 ``validate-config-sync`` pre-commit hook both guarantee).
@@ -194,54 +197,87 @@ def check_settings_value_parity(
     settings_example: dict[str, object],
     exceptions: frozenset[str],
 ) -> list[str]:
-    """Invariant 5: numeric or list-valued ``Field(default=…)`` entries
-    must equal the corresponding ``config.example.json`` ``settings``
-    value.
+    """Invariant 5: numeric, list-valued, or string/Path ``Field(default=…)``
+    entries must equal the corresponding ``config.example.json``
+    ``settings`` value.
 
     Only fields whose model default is a real number (``int`` or
-    ``float``, excluding ``bool`` — a feature toggle is not an interval)
-    or a non-empty ``list`` (compared element-wise, order-sensitive) and
-    whose key is present in the template are compared.  Absence from the
-    template is invariant 2's concern; an incomparable template value (a
-    non-numeric JSON value next to a numeric default, or a non-list JSON
-    value next to a list default) is skipped.  Fields in ``exceptions``
-    document an intentional divergence and are ignored.
+    ``float``, excluding ``bool`` — a feature toggle is not an interval),
+    a non-empty ``list`` (compared element-wise, order-sensitive), or a
+    ``str``/``pathlib.Path`` (compared via ``str(default)``) and whose key
+    is present in the template are compared.  Absence from the template is
+    invariant 2's concern; an incomparable template value (a non-numeric
+    JSON value next to a numeric default, a non-list JSON value next to a
+    list default, or a non-string JSON value next to a string/Path default)
+    is skipped.  Fields in ``exceptions`` document an intentional
+    divergence and are ignored.
     """
 
     drift: list[str] = []
     for name, field in model.model_fields.items():
         if name in exceptions:
             continue
-        default = field.default
-        # bool subclasses int — exclude it so feature toggles are not
-        # compared as numbers.  Only literal non-empty list defaults are
-        # compared (an empty list or a default_factory is not a drift
-        # signal).
-        is_numeric = isinstance(default, (int, float)) and not isinstance(default, bool)
-        is_list = isinstance(default, list) and len(default) > 0
-        if not is_numeric and not is_list:
+        comparable = _comparable_default(field.default)
+        if comparable is None:
             continue
-
-        if name in settings_example:
-            key = name
-        elif field.alias and field.alias in settings_example:
-            key = field.alias
-        else:
+        kind, comparable_value = comparable
+        key = _resolve_template_key(name, field, settings_example)
+        if key is None:
             continue  # not in template — invariant 2 owns absence
-
         json_value = settings_example[key]
-        if is_numeric:
-            if isinstance(json_value, bool) or not isinstance(json_value, (int, float)):
-                continue  # non-numeric template value — not comparable
-        elif not isinstance(json_value, list):
-            continue  # template value is not a list — not comparable
-
-        if json_value != default:
+        if not _json_value_comparable(kind, json_value):
+            continue  # template value of incompatible shape — not comparable
+        if json_value != comparable_value:
             drift.append(
                 f"config.example.json settings {key!r} = {json_value} "
-                f"but Settings.{name} Field(default={default})"
+                f"but Settings.{name} Field(default={field.default})"
             )
     return drift
+
+
+def _comparable_default(default: object) -> tuple[str, object] | None:
+    """Return ``(kind, comparable_value)`` for a comparable default else None.
+
+    ``kind`` is one of ``number``, ``list``, or ``string`` and drives the
+    template-value compatibility check.  ``bool`` defaults are excluded
+    (bool subclasses int, and a feature toggle is not an interval); only
+    literal non-empty ``list`` defaults are compared (an empty list or a
+    ``default_factory`` is not a drift signal); ``str``/``Path`` defaults
+    are compared via ``str()`` so a Path setting can no longer drift
+    silently (a bare ``json_value != default`` would compare a str against
+    a Path and always look like drift).
+    """
+    if isinstance(default, bool):
+        return None
+    if isinstance(default, (int, float)):
+        return ("number", default)
+    if isinstance(default, list) and len(default) > 0:
+        return ("list", default)
+    if isinstance(default, (str, Path)):
+        return ("string", str(default))
+    return None
+
+
+def _resolve_template_key(
+    name: str,
+    field: object,
+    settings_example: dict[str, object],
+) -> str | None:
+    """Return the ``settings_example`` key for ``name`` (or its alias), else None."""
+    if name in settings_example:
+        return name
+    if field.alias and field.alias in settings_example:
+        return field.alias
+    return None
+
+
+def _json_value_comparable(kind: str, json_value: object) -> bool:
+    """True when ``json_value`` is comparable against a ``kind`` default."""
+    if kind == "number":
+        return not isinstance(json_value, bool) and isinstance(json_value, (int, float))
+    if kind == "list":
+        return isinstance(json_value, list)
+    return isinstance(json_value, str)
 
 
 def _parse_comment_defaults(

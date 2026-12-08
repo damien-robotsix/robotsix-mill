@@ -198,17 +198,103 @@ def test_invariant5_respects_exceptions() -> None:
     assert drift == []
 
 
-def test_invariant5_ignores_non_numeric_and_bool_fields() -> None:
-    """Bool and non-numeric defaults are not value-parity checked."""
+def test_invariant5_ignores_bool_fields() -> None:
+    """Bool defaults are not value-parity checked (bool subclasses int)."""
     from pydantic import BaseModel, Field
 
     class M(BaseModel):
         enabled: bool = Field(default=True)
+
+    # A JSON that disagrees on a bool must NOT fire invariant 5
+    # (bool is a subclass of int; guard against false positives).
+    settings_example = {"enabled": False}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert drift == []
+
+
+def test_invariant5_detects_string_value_mismatch() -> None:
+    """A str-defaulted field whose JSON value differs from its default fires."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
         name: str = Field(default="mill")
 
-    # A JSON that disagrees on a bool/str must NOT fire invariant 5
-    # (bool is a subclass of int; guard against false positives).
-    settings_example = {"enabled": False, "name": "other"}
+    settings_example = {"name": "other"}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert len(drift) == 1
+    assert "name" in drift[0]
+    assert "other" in drift[0]
+
+
+def test_invariant5_passes_when_string_values_match() -> None:
+    """No drift when the JSON string equals the model str default."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        name: str = Field(default="mill")
+
+    settings_example = {"name": "mill"}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert drift == []
+
+
+def test_invariant5_detects_path_value_mismatch() -> None:
+    """A Path-defaulted field whose JSON value differs fires via str() comparison."""
+    from pathlib import Path
+
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        data_dir: Path = Field(default=Path(".data"))
+
+    settings_example = {"data_dir": "/data"}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert len(drift) == 1
+    assert "data_dir" in drift[0]
+
+
+def test_invariant5_passes_when_path_values_match() -> None:
+    """No drift when the JSON string equals str(Path default)."""
+    from pathlib import Path
+
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        data_dir: Path = Field(default=Path(".data"))
+
+    settings_example = {"data_dir": ".data"}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert drift == []
+
+
+def test_invariant5_respects_string_path_exceptions() -> None:
+    """A diverging string/Path field in the exception set is skipped."""
+    from pathlib import Path
+
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        name: str = Field(default="mill")
+        data_dir: Path = Field(default=Path(".data"))
+
+    settings_example = {"name": "other", "data_dir": "/data"}
+    drift = check_settings_value_parity(
+        M, settings_example, exceptions=frozenset({"name", "data_dir"})
+    )
+    assert drift == []
+
+
+def test_invariant5_skips_non_string_template_value_for_str_default() -> None:
+    """A non-string JSON value next to a string/Path default is not comparable."""
+    from pathlib import Path
+
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        name: str = Field(default="mill")
+        data_dir: Path = Field(default=Path(".data"))
+
+    settings_example = {"name": 42, "data_dir": ["/data"]}
     drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
     assert drift == []
 
@@ -298,6 +384,25 @@ def test_real_blocked_auto_resume_patterns_list_parity() -> None:
     expected = Settings.model_fields["blocked_auto_resume_patterns"].default
     assert example["settings"]["blocked_auto_resume_patterns"] == expected
     assert len(expected) == 15
+
+
+def test_real_string_path_divergences_are_excepted() -> None:
+    """The committed template's string/Path divergences (data_dir,
+    trace_review_target_repo_id) are documented in the value-parity allowlist —
+    regression for the str/Path extension of invariant 5 (which the
+    numeric-only gate previously skipped mechanically)."""
+    from robotsix_mill.config import Settings
+    from robotsix_mill.config._sync_allowlists import SETTINGS_VALUE_PARITY_EXCEPTIONS
+
+    example = json.loads((_REPO_ROOT / "config" / "config.example.json").read_text())
+
+    assert str(Settings.model_fields["data_dir"].default) == ".data"
+    assert example["settings"]["data_dir"] == "/data"
+    assert "data_dir" in SETTINGS_VALUE_PARITY_EXCEPTIONS
+
+    assert Settings.model_fields["trace_review_target_repo_id"].default == ""
+    assert example["settings"]["trace_review_target_repo_id"] == "robotsix-mill"
+    assert "trace_review_target_repo_id" in SETTINGS_VALUE_PARITY_EXCEPTIONS
 
 
 # ---------------------------------------------------------------------------

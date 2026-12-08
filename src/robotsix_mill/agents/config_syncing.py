@@ -157,8 +157,9 @@ COVERAGE DISCIPLINE:
   time) and NOT to cap grep output with ``head``; if output is large,
   write it to a temp file and page through it.
 - ``scripts/check_config_sync.py`` already checks key presence and
-  numeric default parity deterministically in CI; spend your budget
-  on what it does not cover (non-numeric defaults, docs).
+  value parity (numeric, list, and string/Path defaults) deterministically
+  in CI; spend your budget on what it does not cover (tuple-valued
+  defaults, docs).
 
 CONTEXT AND BUDGET DISCIPLINE:
 

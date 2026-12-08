@@ -85,7 +85,8 @@ SECRETS_NOT_IN_EXAMPLE: frozenset[str] = frozenset()
 # default is the real cadence but which the committed template ships
 # DISABLED (interval ``0``) so a fresh deployment does not silently start
 # running the state-mutating job until an operator opts in.  A couple are
-# non-numeric routing pins the template overrides the same way.  Each entry
+# string/Path routing pins (a repo id, a container data dir) the template
+# overrides the same way.  Each entry
 # documents WHY.
 SETTINGS_VALUE_PARITY_EXCEPTIONS: frozenset[str] = frozenset(
     {
@@ -106,18 +107,17 @@ SETTINGS_VALUE_PARITY_EXCEPTIONS: frozenset[str] = frozenset(
         #   registry ``robotsix-mill`` entry when present, else legacy
         #   source-repo routing); the template pins ``robotsix-mill`` so
         #   mill-machinery findings never land on a per-repo board (see
-        #   docs/config/configuration.md).  Non-numeric, so the value-parity
-        #   check skips it mechanically; registered here so the intentional
-        #   divergence is documented in one authoritative place.
+        #   docs/config/configuration.md).  Registered here so the
+        #   intentional divergence is documented in one authoritative
+        #   place.
         "trace_review_target_repo_id",
         # data_dir — code default Path(".data") for local development,
         #   matching the docker-compose ``./.data:/data`` bind-mount; the
         #   template ships "/data" because deployments run in a container
         #   where the data directory is always the /data volume mount (the
         #   root Dockerfile creates and owns /data, and docker-compose
-        #   mounts the host .data dir there).  Non-numeric, so the
-        #   value-parity check skips it mechanically; registered here so
-        #   the intentional divergence is documented in one authoritative
+        #   mounts the host .data dir there).  Registered here so the
+        #   intentional divergence is documented in one authoritative
         #   place (see docs/config/configuration.md, service.data_dir).
         "data_dir",
     }
