@@ -123,17 +123,19 @@ SETTINGS_VALUE_PARITY_EXCEPTIONS: frozenset[str] = frozenset(
     }
 )
 
-# Settings fields whose ``Field(default=[...])`` is a non-empty list and
-# whose value in ``config/config.example.json`` ``settings``
-# intentionally DIFFERS from the model default, element-wise
-# (order-sensitive).  Invariant 5 (value parity) tolerates these
-# documented divergences instead of flagging them as drift.
+# Settings fields whose ``Field(default=[...])`` is a non-empty list (or
+# any non-empty ``Sequence`` such as a tuple, compared element-wise,
+# order-sensitive) and whose value in ``config/config.example.json``
+# ``settings`` intentionally DIFFERS from the model default.  Invariant 5
+# (value parity) tolerates these documented divergences instead of
+# flagging them as drift.
 #
-# Currently empty: ``blocked_auto_resume_patterns`` is the only list
-# field with a literal non-empty ``Field(default=[...])`` and its
-# template value matches the model default — the 15-vs-12 entry drift
-# fixed in PR #3701 is now actively guarded by the list-value parity
-# check, not just a one-off regression test.  Add an entry here only
-# when a list field ships an intentional template divergence, with the
+# Currently empty: ``blocked_auto_resume_patterns`` (a list) and
+# ``ingest_blocked_source_tags`` (a tuple) are the only sequence fields
+# with a literal non-empty ``Field(default=[...])`` and both template
+# values match their model defaults — the 15-vs-12 entry drift fixed in
+# PR #3701 is now actively guarded by the list-value parity check, not
+# just a one-off regression test.  Add an entry here only when a
+# sequence field ships an intentional template divergence, with the
 # same "why" comment style the numeric entries above carry.
 SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS: frozenset[str] = frozenset()
