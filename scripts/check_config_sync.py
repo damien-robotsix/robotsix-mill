@@ -28,15 +28,15 @@ Invariants (each contributes drift lines; the run fails if any fire):
     4. Code-comment ``# Default N`` annotations match the actual
        ``Field(default=N)`` of the corresponding model field.
     5. For every ``Settings`` field whose ``Field.default`` is numeric
-       (int/float, excluding bool), a non-empty ``list``, or a
-       ``str``/``pathlib.Path`` and whose key appears in
-       ``config/config.example.json`` ``settings``, the committed JSON
-       value equals the model default (lists are compared element-wise,
-       order-sensitive; string/Path defaults are compared via
-       ``str(default)``), unless the field is listed in
-       ``_SETTINGS_VALUE_PARITY_EXCEPTIONS`` (numeric/string/Path) or
-       ``_SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS`` (list).  Bool and
-       tuple-valued defaults are never compared.
+       (int/float, excluding bool), a non-empty ``list``/``tuple`` (any
+       non-empty ``collections.abc.Sequence``), or a ``str``/``pathlib.Path``
+       and whose key appears in ``config/config.example.json``
+       ``settings``, the committed JSON value equals the model default
+       (sequences are compared element-wise, order-sensitive; string/Path
+       defaults are compared via ``str(default)``), unless the field is
+       listed in ``_SETTINGS_VALUE_PARITY_EXCEPTIONS`` (numeric/string/Path)
+       or ``_SETTINGS_LIST_VALUE_PARITY_EXCEPTIONS`` (list/tuple).  Bool
+       defaults are never compared.
 
 This script is meant to be invoked from the repo root (which CI and the
 ``validate-config-sync`` pre-commit hook both guarantee).
@@ -51,6 +51,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 # Ensure both the repo root and src/ are importable so 'import
@@ -203,12 +204,13 @@ def check_settings_value_parity(
 
     Only fields whose model default is a real number (``int`` or
     ``float``, excluding ``bool`` — a feature toggle is not an interval),
-    a non-empty ``list`` (compared element-wise, order-sensitive), or a
-    ``str``/``pathlib.Path`` (compared via ``str(default)``) and whose key
+    a non-empty ``Sequence`` (``list`` or ``tuple``; compared element-wise,
+    order-sensitive), or a ``str``/``pathlib.Path`` (compared via
+    ``str(default)``) and whose key
     is present in the template are compared.  Absence from the template is
     invariant 2's concern; an incomparable template value (a non-numeric
     JSON value next to a numeric default, a non-list JSON value next to a
-    list default, or a non-string JSON value next to a string/Path default)
+    sequence default, or a non-string JSON value next to a string/Path default)
     is skipped.  Fields in ``exceptions`` document an intentional
     divergence and are ignored.
     """
@@ -241,20 +243,24 @@ def _comparable_default(default: object) -> tuple[str, object] | None:
     ``kind`` is one of ``number``, ``list``, or ``string`` and drives the
     template-value compatibility check.  ``bool`` defaults are excluded
     (bool subclasses int, and a feature toggle is not an interval); only
-    literal non-empty ``list`` defaults are compared (an empty list or a
-    ``default_factory`` is not a drift signal); ``str``/``Path`` defaults
+    literal non-empty ``Sequence`` defaults (``list`` or ``tuple``) are
+    compared (an empty sequence or a ``default_factory`` is not a drift
+    signal), mapped via ``list(default)`` so tuples compare element-wise,
+    order-sensitive against a JSON array; ``str``/``Path`` defaults
     are compared via ``str()`` so a Path setting can no longer drift
     silently (a bare ``json_value != default`` would compare a str against
-    a Path and always look like drift).
+    a Path and always look like drift).  The ``str``/``Path`` arm runs
+    before the ``Sequence`` arm so a ``str`` default is compared as a
+    string, never as a sequence of characters.
     """
     if isinstance(default, bool):
         return None
     if isinstance(default, (int, float)):
         return ("number", default)
-    if isinstance(default, list) and len(default) > 0:
-        return ("list", default)
     if isinstance(default, (str, Path)):
         return ("string", str(default))
+    if isinstance(default, Sequence) and len(default) > 0:
+        return ("list", list(default))
     return None
 
 

@@ -374,6 +374,84 @@ def test_invariant5_ignores_empty_list_default() -> None:
     assert drift == []
 
 
+def test_invariant5_detects_tuple_value_mismatch() -> None:
+    """A tuple-typed field whose JSON value differs from its default fires —
+    the tuple arm generalizes the list arm of _comparable_default."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        tags: tuple[str, ...] = Field(default=("a", "b", "c"))
+
+    settings_example = {"tags": ["a", "b"]}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert len(drift) == 1
+    assert "tags" in drift[0]
+
+
+def test_invariant5_passes_when_tuple_values_match() -> None:
+    """No drift when the JSON list equals the model tuple default element-wise."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        tags: tuple[str, ...] = Field(default=("a", "b", "c"))
+
+    settings_example = {"tags": ["a", "b", "c"]}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert drift == []
+
+
+def test_invariant5_tuple_comparison_is_order_sensitive() -> None:
+    """A reordered JSON list fires — a tuple default compares element-wise, in order."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        tags: tuple[str, ...] = Field(default=("a", "b"))
+
+    settings_example = {"tags": ["b", "a"]}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert len(drift) == 1
+    assert "tags" in drift[0]
+
+
+def test_invariant5_respects_tuple_exceptions() -> None:
+    """An intentional tuple divergence in the exception set is skipped."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        tags: tuple[str, ...] = Field(default=("a", "b"))
+
+    settings_example = {"tags": ["a"]}
+    drift = check_settings_value_parity(
+        M, settings_example, exceptions=frozenset({"tags"})
+    )
+    assert drift == []
+
+
+def test_invariant5_ignores_empty_tuple_default() -> None:
+    """An empty-tuple default is not a value-parity signal."""
+    from pydantic import BaseModel, Field
+
+    class M(BaseModel):
+        tags: tuple[str, ...] = Field(default=())
+
+    settings_example = {"tags": ["a", "b"]}
+    drift = check_settings_value_parity(M, settings_example, exceptions=frozenset())
+    assert drift == []
+
+
+def test_real_ingest_blocked_source_tags_tuple_parity() -> None:
+    """The committed template's ingest_blocked_source_tags array equals the
+    model tuple default element-wise — regression for the tuple/Sequence
+    arm of invariant 5 (which previously returned None for any non-list,
+    non-str default and never value-compared a tuple field)."""
+    from robotsix_mill.config import Settings
+
+    example = json.loads((_REPO_ROOT / "config" / "config.example.json").read_text())
+    expected = Settings.model_fields["ingest_blocked_source_tags"].default
+    assert example["settings"]["ingest_blocked_source_tags"] == list(expected)
+    assert len(expected) == 6
+
+
 def test_real_blocked_auto_resume_patterns_list_parity() -> None:
     """The committed template's blocked_auto_resume_patterns list equals the
     model default element-wise — regression for the 15-vs-12-entry drift
