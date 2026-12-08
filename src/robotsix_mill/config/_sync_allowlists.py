@@ -110,6 +110,16 @@ SETTINGS_VALUE_PARITY_EXCEPTIONS: frozenset[str] = frozenset(
         #   check skips it mechanically; registered here so the intentional
         #   divergence is documented in one authoritative place.
         "trace_review_target_repo_id",
+        # data_dir — code default Path(".data") for local development,
+        #   matching the docker-compose ``./.data:/data`` bind-mount; the
+        #   template ships "/data" because deployments run in a container
+        #   where the data directory is always the /data volume mount (the
+        #   root Dockerfile creates and owns /data, and docker-compose
+        #   mounts the host .data dir there).  Non-numeric, so the
+        #   value-parity check skips it mechanically; registered here so
+        #   the intentional divergence is documented in one authoritative
+        #   place (see docs/config/configuration.md, service.data_dir).
+        "data_dir",
     }
 )
 
