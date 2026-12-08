@@ -17,7 +17,9 @@ the runner has a clear result to work with.
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -299,6 +301,12 @@ def run_config_sync_agent(
     (30s base, 120s cap with provider fallback after
     ``settings.rate_limit_fallback_retries`` consecutive failures).
 
+    With ``settings.provider_failover_enabled`` the agent also carries the
+    ``_failover_rebuild`` hook, so a dead Claude OAuth credential (a
+    ``ClaudeSDKAuthError`` — the whole default tier is out of service and
+    retrying on it cannot help) reruns the pass on the OpenRouter fallback
+    slot instead of failing it.
+
     Args:
         settings: Application configuration — model names
             (``config_sync_model``), retry parameters, forge URL, and
@@ -339,6 +347,35 @@ def run_config_sync_agent(
         name="config-sync",
         repo_dir=repo_dir,  # confine SDK built-in edits to the workspace clone
     )
+    # Attach the tier-fallback rebuild hook under the same opt-in as the
+    # YAML-defined (bespoke) agents. config-sync is a plain ``build_agent``
+    # caller, so unlike those agents it used to carry no ``_failover_rebuild``:
+    # a dead Claude OAuth credential (``ClaudeSDKAuthError`` — the whole
+    # default tier is out of service, retrying cannot help) failed the pass
+    # instead of rerunning it on the OpenRouter fallback slot. Gated on
+    # ``provider_failover_enabled`` because the fallback slot is paid
+    # per-token whereas the subscription quota recovers by itself.
+    if settings.provider_failover_enabled:
+
+        def _failover_rebuild() -> Any:
+            # ``_run_at_fallback_slot`` records the failure on the process-wide
+            # failover tracker before invoking this hook, so a ``slot=None``
+            # rebuild resolves the active (fallback) provider slot.
+            return build_agent(
+                settings,
+                system_prompt=system_prompt,
+                output_type=PromptedOutput(ConfigSyncResult),
+                tools=tools,
+                web_knowledge=False,
+                report_issue=False,
+                read_ticket=True,
+                level=1,
+                name="config-sync",
+                repo_dir=repo_dir,
+            )
+
+        with contextlib.suppress(AttributeError, TypeError):
+            agent._failover_rebuild = _failover_rebuild
     forge_url = settings.forge_remote_url or "(not configured)"
     verified_block = ("\n\n" + verified_proposals) if verified_proposals else ""
     prompt = (
