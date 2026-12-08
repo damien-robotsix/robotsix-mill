@@ -2665,3 +2665,97 @@ def test_enforce_approval_pins_floor_of_other_repo_keeps_verdict(monkeypatch):
     )
     assert out.verdict == "APPROVE"
     assert out.request_changes == []
+
+
+# --- extraction must preserve caller control flow -------------------------
+# Ticket mill-extraction-preserve-control-flow: moving a duplicated block
+# into a helper and calling it bare (`helper(...)`) where the original block
+# ended in return/break/continue silently changes behaviour. Review must
+# force REQUEST_CHANGES deterministically.
+
+
+def _extraction_diff(added_returns: bool = False) -> str:
+    """A unified diff that extracts `validateField` and, at a call site,
+    replaces a block that ended in `return;` with a bare (or return-prefixed)
+    call to it."""
+    call = "return validateField(field);" if added_returns else "validateField(field);"
+    return (
+        "diff --git a/www/42/survey.js b/www/42/survey.js\n"
+        "--- a/www/42/survey.js\n"
+        "+++ b/www/42/survey.js\n"
+        "@@ -10,7 +10,10 @@\n"
+        "+function validateField(field) {\n"
+        "+    if (!field.required) return false;\n"
+        "+    return true;\n"
+        "+}\n"
+        "@@ -40,9 +43,8 @@\n"
+        "     if (field && !value) {\n"
+        "-        showRequired(field);\n"
+        "-        return;\n"
+        "     }\n"
+        f"+    {call}\n"
+    )
+
+
+def test_enforce_extraction_control_flow_flags_dropped_return():
+    """Ticket mill-extraction-preserve-control-flow: a bare helper call where
+    the original block ended in `return;` must force REQUEST_CHANGES."""
+    from robotsix_mill.stages._review_helpers import (
+        _enforce_extraction_control_flow,
+    )
+
+    v = ReviewVerdict(verdict="APPROVE", comments="lgtm")
+    out = _enforce_extraction_control_flow(v, _extraction_diff(added_returns=False))
+    assert out.verdict == "REQUEST_CHANGES"
+    assert out.auto_merge_eligible is False
+    assert out.request_changes[0].files_touched == ["www/42/survey.js"]
+    desc = out.request_changes[0].description
+    assert "validateField" in desc
+    assert "return" in desc
+    assert "preserved" in desc.lower() or "behaviour" in desc.lower()
+
+
+def test_enforce_extraction_control_flow_passes_return_prefixed_call():
+    """`return helper(...)` at the call site is the correct fix and must not
+    be flagged."""
+    from robotsix_mill.stages._review_helpers import (
+        _enforce_extraction_control_flow,
+    )
+
+    v = ReviewVerdict(verdict="APPROVE", comments="lgtm")
+    out = _enforce_extraction_control_flow(v, _extraction_diff(added_returns=True))
+    assert out.verdict == "APPROVE"
+    assert out.request_changes == []
+
+
+def test_extraction_control_flow_ignores_diff_without_new_helper():
+    """No new helper introduced = not an extraction; the bare-call heuristic
+    must not fire (avoids flagging unrelated refactors)."""
+    from robotsix_mill.stages._review_helpers import _extraction_control_flow_drops
+
+    diff = (
+        "diff --git a/x.js b/x.js\n"
+        "--- a/x.js\n"
+        "+++ b/x.js\n"
+        "@@ -1,4 +1,4 @@\n"
+        "-        return;\n"
+        "+    render(field);\n"
+    )
+    assert _extraction_control_flow_drops(diff) == []
+
+
+def test_extraction_control_flow_ignores_break_without_call():
+    """A removed `break;` with no bare helper call is not an extraction."""
+    from robotsix_mill.stages._review_helpers import _extraction_control_flow_drops
+
+    diff = (
+        "diff --git a/x.js b/x.js\n"
+        "--- a/x.js\n"
+        "+++ b/x.js\n"
+        "@@ -1,5 +1,5 @@\n"
+        " for (const it of items) {\n"
+        "-        break;\n"
+        " }\n"
+        "+    validateField(it);\n"
+    )
+    assert _extraction_control_flow_drops(diff) == []
