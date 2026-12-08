@@ -237,3 +237,67 @@ def test_config_sync_interval_config():
 
     s = Settings(config_sync_interval_seconds="43200")
     assert s.config_sync_interval_seconds == 43200
+
+
+def test_run_config_sync_agent_attaches_tier_failover_when_enabled(monkeypatch):
+    """With provider_failover_enabled, the agent carries a _failover_rebuild hook.
+
+    Regression: config-sync is a plain ``build_agent`` caller, so unlike the
+    YAML-defined (bespoke) agents it carried no ``_failover_rebuild`` hook —
+    a dead Claude OAuth credential (``ClaudeSDKAuthError``, which takes the
+    whole default tier out of service) failed the pass instead of rerunning
+    it on the OpenRouter fallback slot.
+    """
+    from robotsix_mill.config import Settings
+
+    built = []
+
+    def fake_build_agent(settings, **kwargs):
+        from unittest.mock import MagicMock
+
+        mock_agent = MagicMock()
+        mock_agent.run_sync.return_value = config_syncing.ConfigSyncResult()
+        built.append((mock_agent, kwargs))
+        return mock_agent
+
+    monkeypatch.setattr("robotsix_mill.agents.base.build_agent", fake_build_agent)
+    monkeypatch.setattr("robotsix_mill.agents.retry.run_agent", _wrap_retry)
+
+    s = Settings(data_dir="/tmp/test_config_sync", provider_failover_enabled=True)
+    config_syncing.run_config_sync_agent(settings=s, memory="")
+
+    agent, build_kwargs = built[0]
+    rebuild = agent._failover_rebuild
+    assert callable(rebuild)
+    rebuilt_agent = rebuild()
+    assert len(built) == 2
+    _, rebuild_kwargs = built[1]
+    assert rebuild_kwargs["level"] == build_kwargs["level"] == 1
+    assert rebuild_kwargs["name"] == "config-sync"
+    assert rebuild_kwargs["web_knowledge"] is False
+    assert rebuild_kwargs["output_type"] == build_kwargs["output_type"]
+    assert rebuilt_agent is built[1][0]
+
+
+def test_run_config_sync_agent_no_failover_hook_by_default(monkeypatch):
+    """Without provider_failover_enabled, no fallback rebuild hook is attached."""
+    from robotsix_mill.config import Settings
+
+    built = []
+
+    def fake_build_agent(settings, **kwargs):
+        from unittest.mock import MagicMock
+
+        mock_agent = MagicMock()
+        mock_agent.run_sync.return_value = config_syncing.ConfigSyncResult()
+        built.append(mock_agent)
+        return mock_agent
+
+    monkeypatch.setattr("robotsix_mill.agents.base.build_agent", fake_build_agent)
+    monkeypatch.setattr("robotsix_mill.agents.retry.run_agent", _wrap_retry)
+
+    s = Settings(data_dir="/tmp/test_config_sync")
+    config_syncing.run_config_sync_agent(settings=s, memory="")
+
+    assert len(built) == 1
+    assert "_failover_rebuild" not in built[0].__dict__
