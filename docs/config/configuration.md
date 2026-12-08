@@ -499,7 +499,7 @@ Node + the `claude` CLI in the container). These knobs govern that path:
 
 | YAML path | Env var | Default | Description |
 |-----------|---------|---------|-------------|
-| `service.data_dir` | `MILL_DATA_DIR` | `.data` | Data directory for DB, workspaces, and memory ledgers |
+| `service.data_dir` | `MILL_DATA_DIR` | `.data` | Data directory for DB, workspaces, and memory ledgers. Code default is `.data` (local development, matching the docker-compose `./.data:/data` bind-mount); `config.example.json` overrides to `/data` for container deployments, where the root `Dockerfile` creates and owns `/data` and docker-compose mounts the host `.data` directory there. |
 | `service.default_repo_id` | `MILL_DEFAULT_REPO_ID` | `""` | Backward-compatibility fallback: board_id assigned to tickets created before the mandatory-board_id migration. Not a substitute for configuring repos.yaml. |
 | `service.api_host` | `MILL_API_HOST` | `0.0.0.0` | FastAPI listen address |
 | `service.api_port` | `MILL_API_PORT` | `8077` | FastAPI listen port |
