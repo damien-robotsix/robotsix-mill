@@ -143,6 +143,44 @@ def _error_excerpt(section: str) -> str:
     return "\n".join(out)
 
 
+# First-error excerpt scan. Boilerplate carrying no diagnostic signal (job
+# section headers, GitHub ``##[group]``/``##[command]`` framing) is skipped so
+# the "first meaningful error" is a concrete cause — an audit advisory id, a
+# compile/lint error, a ``##[error]`` marker — not a header line.
+_FIRST_ERROR_NOISE_RE = re.compile(
+    r"^(?:### Job:|##\[(?:group|section|command|endgroup)\])"
+)
+# The first-error signature: a CI ``##[error]`` marker, an OSV advisory id, or
+# an error/failure keyword with a concrete subject.
+_FIRST_ERROR_SIG_RE = re.compile(
+    r"##\[error\]|\bCVE-\d{4}-\d+|\bGHSA-[\w-]+|"
+    r"\b(?:error|fatal|failed|FAILED)\b|not found|No such file|undefined|Cannot find"
+)
+
+
+def _first_error_excerpt(logs: str) -> str | None:
+    """Return the first meaningful error line in *logs*, or ``None``.
+
+    The embedded log tail is truncated to the last ``_CI_LOG_EMBED_MAX_CHARS``
+    chars, which can silently drop the first real cause (an audit advisory
+    rows/diff, the first compile/lint error) when it sits far above the kept
+    tail.  Prepend this excerpt so refine can always name a concrete change
+    instead of short-circuiting (auto-approve gate 6) on an unactionable tail
+    and leaving the branch red with the ticket parked in human approval.
+    """
+    for line in logs.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        if _FIRST_ERROR_NOISE_RE.match(text):
+            continue
+        if _FIRST_ERROR_SIG_RE.search(text):
+            cleaned = re.sub(r"##\[error\]\s*", "", text).strip()
+            # Drop the GitHub runner timestamp prefix (``2026-11-14T10:00:00Z ``).
+            return re.sub(r"^\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s*", "", cleaned)
+    return None
+
+
 def _failed_step_logs(log: str, headers: list[re.Match[str]]) -> tuple[str, bool]:
     """Narrow per-job sections to their failing-step output.
 
@@ -286,12 +324,15 @@ def _ci_log_body_parts(
                 "link above)._"
             )
     if len(stripped) > _CI_LOG_EMBED_MAX_CHARS:
+        first_error = _first_error_excerpt(stripped)
         stripped = stripped[-_CI_LOG_EMBED_MAX_CHARS:]
         parts.append(
             "_Log tail below (truncated to the last "
             f"{_CI_LOG_EMBED_MAX_CHARS:,} chars — full logs at the run "
             "link above)._"
         )
+        if first_error:
+            parts.append(f"\n**First error:** `{first_error}`\n")
     parts.extend(["```", stripped, "```"])
     return parts
 

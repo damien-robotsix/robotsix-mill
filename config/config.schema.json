@@ -934,6 +934,13 @@
           "title": "Ci Stale Failure Days",
           "type": "integer"
         },
+        "ci_stuck_approval_escalate_days": {
+          "default": 5,
+          "description": "Days a CI-failure ticket may sit in human approval while its target branch stays red before ci_auto_close re-notifies the operator once.",
+          "minimum": 1,
+          "title": "Ci Stuck Approval Escalate Days",
+          "type": "integer"
+        },
         "ci_tooling_proposal_default": {
           "default": "escalate",
           "description": "Route for a CI/dev-tooling proposal whose class is not in ci_tooling_proposal_policy: \"escalate\" (human gate \u2014 default) or \"auto-decline\" (auto-close).",
