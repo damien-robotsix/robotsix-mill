@@ -21,11 +21,31 @@ from ..core.models import Ticket
 from ..core.states import State
 from ..notify import send_notification
 from ..scm.vcs import git_ops
-from ._implemented_repos import combined_diff, implemented_repos
+from ._implemented_repos import ImplementedRepo, combined_diff, implemented_repos
 from .base import Outcome, Stage, StageContext
 from .pause import check_for_pause
 
 log = logging.getLogger("robotsix_mill.stages.document")
+
+# The doc agent occasionally leaves its run-report byproduct
+# (_doc_result.json) in the repo working tree as untracked runtime
+# state. It is mill-owned, not repo work: committing it trips the
+# repo's baseline modules-drift check ("File `_doc_result.json` is not
+# claimed by any module") and it is exactly the shape the implement
+# stray-file gate flags as leaked mill state. Strip it from every clone
+# before the commit step so it can never be `git add`-ed into the doc
+# PR/commit.
+_DOC_RESULT_BYPRODUCT = "_doc_result.json"
+
+
+def _remove_doc_result_byproduct(repos: list[ImplementedRepo]) -> None:
+    """Delete the doc agent's `_doc_result.json` run-report byproduct
+    from each clone's working tree so it is never committed.
+    """
+    for repo in repos:
+        target = Path(repo.repo_dir) / _DOC_RESULT_BYPRODUCT
+        if target.exists():
+            target.unlink()
 
 
 class DocumentStage(Stage):
@@ -183,6 +203,11 @@ class DocumentStage(Stage):
                 State.DELIVERABLE,
                 note,
             )
+
+        # The doc agent may have written its _doc_result.json run-report
+        # byproduct into the working tree — remove it before any further
+        # branching so it can never be committed into the doc PR.
+        _remove_doc_result_byproduct(repos)
 
         # Defense-in-depth: if the doc agent somehow called ask_user
         # (e.g. a future configuration error re-enabling the tool),

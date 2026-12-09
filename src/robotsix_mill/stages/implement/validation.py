@@ -103,6 +103,10 @@ _STRAY_FILE_GENERATED_ARTIFACTS: frozenset[str] = frozenset(
         # changelog / release manifests
         "CHANGELOG.md",
         ".release-please-manifest.json",
+        # mill doc-agent run-report byproduct: written into the repo
+        # working tree on every documentation run; treat as generated
+        # state, never as an unclaimed/stray repo file.
+        "_doc_result.json",
     }
 )
 
@@ -804,6 +808,22 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
             and not cls._is_cleanup_owned_file(repo_dir, f)
             and f not in natural_set
         ]
+        # Generated artifacts blessed on name alone (the allowlist): the
+        # gate already decided they are fine, so drop them from
+        # ``out_of_scope`` too — otherwise they linger and the downstream
+        # scope-triage LLM gets told "scope violation: _doc_result.json"
+        # even though the gate accepted it.  The envelope backstop below
+        # still deletes an allowlisted file whose content carries the
+        # mill-state envelope.
+        allowlisted = [
+            f
+            for f in added
+            if f not in vendored
+            and not _is_scope_covered(f)
+            and _is_allowed(f)
+            and not cls._is_cleanup_owned_file(repo_dir, f)
+            and f not in natural_set
+        ]
 
         # Backstop sweep over the added set: a file whose content carries
         # the implement envelope is deleted even when a generated-artifact
@@ -834,7 +854,7 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
         # no longer exists or was already folded into scope by this gate.
         deleted_set = set(to_delete)
         natural_kept = [f for f in natural if f not in deleted_set]
-        deferred = deleted_set | set(natural_kept)
+        deferred = deleted_set | set(natural_kept) | set(allowlisted)
         out_of_scope[:] = [f for f in out_of_scope if f not in deferred]
 
         if natural_kept:
