@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.5](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.4...v0.25.5) (2026-12-09)
+
+
+### Bug Fixes
+
+* doc agent: never stage/commit its `_doc_result.json` report byproduct (keep it out of the generated-artifact allowlist + git diff) (20261209T015003Z-doc-agent-never-stage-commit-its-doc-res-19ad) ([#3715](https://github.com/damien-robotsix/robotsix-mill/issues/3715)) ([574fac0](https://github.com/damien-robotsix/robotsix-mill/commit/574fac011e30b505887b083061893af268d579ca))
+
 ## [0.25.4](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.3...v0.25.4) (2026-12-07)
 
 
