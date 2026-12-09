@@ -109,6 +109,44 @@ def test_stray_file_gate_blocks_unknown_added_file(ctx_factory, tmp_path):
     assert "stray.txt" in result.outcome.note
 
 
+def test_stray_file_gate_allowlists_doc_result_byproduct(ctx_factory, tmp_path):
+    """The doc agent's ``_doc_result.json`` run-report byproduct is in the
+    generated-artifact allowlist, so an added file by that name is never
+    flagged as an unclaimed/stray file (observed leak: robotsix-llmio
+    PR #776, 2026-11-27, which failed the baseline modules-drift job)."""
+    remote = make_bare_repo(tmp_path)
+    ctx = ctx_factory(forge_remote_url=remote, test_command="true")
+    t = _ticket(ctx)
+    _write_file_map(ctx, t, "a.txt")
+
+    repo = ctx.service.workspace(t).dir / "repo"
+    _clone_repo_to(ctx, remote, repo)
+    (repo / "a.txt").write_text("in scope")
+    (repo / "_doc_result.json").write_text(
+        json.dumps({"user_facing": True, "summary": "updated docs"})
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "wip doc byproduct")
+
+    result = ImplementStage._run_scope_guardrail(
+        ctx,
+        t,
+        repo,
+        f"mill/{t.id}",
+        summary="agent summary",
+        ref_files=None,
+        file_map={"a.txt"},
+        settings=ctx.settings,
+        spec="add a.txt",
+        current_feedback=None,
+    )
+
+    assert result.action == "skip_iteration"
+    # The allowlisted byproduct is kept on disk (generated artifact), not
+    # deleted or BLOCKed.
+    assert (repo / "_doc_result.json").exists()
+
+
 def test_stray_file_gate_deletes_mill_state_none_and_proceeds(ctx_factory, tmp_path):
     """The observed leak shape — a root-level file literally named ``none``
     carrying the implementer's summary/memory JSON envelope — is deleted

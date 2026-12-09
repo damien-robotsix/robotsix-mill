@@ -146,6 +146,47 @@ def test_user_facing_commits_and_progresses(ctx_factory, monkeypatch):
     assert not any("recommendation-only" in note for note in step_events)
 
 
+def test_doc_result_byproduct_never_committed(ctx_factory, monkeypatch):
+    ctx = ctx_factory(forge_remote_url="file:///dummy", review_enabled="true")
+    t = _ticket(ctx)
+    repo_dir = ctx.service.workspace(t).dir / "repo"
+
+    def _fake_doc(
+        self,
+        *,
+        settings,
+        repo_dir,
+        diff,
+        spec,
+        extra_roots=None,
+        board_id="",
+        reference_files=None,
+    ):
+        del self, settings, diff, spec
+        # Simulate the doc agent leaving its run-report byproduct in the
+        # working tree alongside a real doc edit.
+        (Path(repo_dir) / "README.md").write_text("# Updated README\n")
+        (Path(repo_dir) / "_doc_result.json").write_text('{"summary": "x"}\n')
+        return DocResult(user_facing=True, summary="updated README"), None
+
+    monkeypatch.setattr(DocumentStage, "_run_doc_agent", _fake_doc)
+
+    out = DocumentStage().run(t, ctx)
+    assert out.next_state is State.DELIVERABLE
+
+    # The byproduct is cleaned from the working tree and never committed.
+    assert not (repo_dir / "_doc_result.json").exists()
+    tracked = subprocess.run(
+        ["git", "-C", str(repo_dir), "ls-files"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "_doc_result.json" not in tracked
+    log = _git_log(repo_dir)
+    assert "mill(docs):" in log
+
+
 # --- internal-only diff → no-op ---------------------------------------
 
 
