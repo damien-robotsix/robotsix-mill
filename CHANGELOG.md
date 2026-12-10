@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.6](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.5...v0.25.6) (2026-12-10)
+
+
+### Bug Fixes
+
+* run-health: route known operator-owned external failure signatures (forge token-scope `API returned False`, `stored credential expired/rejected`) to ONE stable operator ticket and suppress per-board/after-close re-filing that spawns no-diff refine→implement cycles (20261210T114250Z-run-health-route-known-operator-owned-ex-38b1) ([#3718](https://github.com/damien-robotsix/robotsix-mill/issues/3718)) ([f23cda8](https://github.com/damien-robotsix/robotsix-mill/commit/f23cda8c3487be8353c512cdd6a0795d8a439dac))
+
 ## [0.25.5](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.4...v0.25.5) (2026-12-09)
 
 
