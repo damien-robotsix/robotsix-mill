@@ -1,6 +1,7 @@
 import pytest
 
 from robotsix_mill.cli import build_parser, main
+from robotsix_mill.core.models import TicketKind
 from robotsix_mill.core.states import State
 
 
@@ -688,7 +689,7 @@ def test_inquire_success(monkeypatch, capsys):
     assert posted["json"] == {
         "title": "Is this working?",
         "description": "",
-        "kind": "inquiry",
+        "kind": TicketKind.INQUIRY,
     }
     assert capsys.readouterr().out.strip() == "inquiry-123"
 
