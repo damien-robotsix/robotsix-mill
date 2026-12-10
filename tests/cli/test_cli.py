@@ -657,3 +657,63 @@ def test_epic_new_api_error_raises(monkeypatch):
     _patch_client(monkeypatch, FakeClient)
     with pytest.raises(httpx.HTTPStatusError):
         main(["epic", "new", "--title", "An epic", "--repo-id", "test-repo"])
+
+
+# --- inquire command tests ---
+
+
+def test_inquire_success(monkeypatch, capsys):
+    """`inquire` posts to /tickets with kind INQUIRY, prints the id, exits 0."""
+    posted: dict = {}
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def post(self, url, **kwargs):
+            posted["url"] = url
+            posted["json"] = kwargs.get("json")
+            return _ErrResponse(200, {"id": "inquiry-123"})
+
+    _patch_client(monkeypatch, FakeClient)
+    rc = main(["inquire", "--title", "Is this working?"])
+    assert rc == 0
+    assert posted["url"] == "/tickets"
+    assert posted["json"] == {
+        "title": "Is this working?",
+        "description": "",
+        "kind": "inquiry",
+    }
+    assert capsys.readouterr().out.strip() == "inquiry-123"
+
+
+def test_inquire_api_error_raises(monkeypatch):
+    """`inquire` has no try/except; a non-2xx response propagates.
+
+    Like ``_epic_new``, ``_inquire`` calls ``raise_for_status()`` directly,
+    so an HTTP failure surfaces as an ``httpx.HTTPStatusError``.
+    """
+    import httpx
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def post(self, url, **kwargs):
+            return _ErrResponse(500)
+
+    _patch_client(monkeypatch, FakeClient)
+    with pytest.raises(httpx.HTTPStatusError):
+        main(["inquire", "--title", "Is this working?"])
