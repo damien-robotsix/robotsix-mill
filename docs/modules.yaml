@@ -362,6 +362,7 @@ modules:
       - tests/stages/implement/test_implement_spawn_guards.py
       - tests/stages/implement/test_implement_fingerprint.py
       - tests/stages/implement/test_implement_scope_guardrail.py
+      - tests/stages/implement/test_implement_scope_guardrail_baseline.py
       - tests/stages/implement/test_implement_preflight.py
       - tests/stages/implement/test_implement_validation.py
       - tests/stages/implement/test_implement_file_operations.py
