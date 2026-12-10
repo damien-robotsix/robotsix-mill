@@ -1306,7 +1306,7 @@ def _stuck_escalation_setup(tmp_path, monkeypatch, branch="main", created=None):
     return settings, service, calls, t
 
 
-def test_stuck_human_approval_main_red_escalates_once(tmp_path, monkeypatch):
+def test_stuck_human_issue_approval_main_red_escalates_once(tmp_path, monkeypatch):
     settings, service, calls, t = _stuck_escalation_setup(tmp_path, monkeypatch)
 
     result = _run(settings)
