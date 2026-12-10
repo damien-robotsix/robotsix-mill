@@ -264,6 +264,47 @@ _DEDUP_IGNORED_STATES: frozenset[State] = frozenset(
     {State.DONE, State.CLOSED, State.ERRORED}
 )
 
+# ---------------------------------------------------------------------------
+# Operator-owned EXTERNAL failure signatures
+# ---------------------------------------------------------------------------
+
+# Recurring run-health error classes whose remediation is an *operator action*
+# (forge token scope/credential changes, stored-credential re-auth, external
+# rate-limits) that mill cannot perform from the workspace. Each entry maps a
+# regex over the *normalized* run-health signature (see ``_normalize_signature``)
+# to a stable operator-owned gap-id. When a candidate matches one of these
+# classes, its ticket must NOT be re-filed on every board/window or after the
+# ticket closes — a single stable operator-owned ticket is kept (keyed by the
+# gap-id), re-armed only when the operator reopens/actions it. Otherwise every
+# occurrence would walk refine->implement->retrospect and return no-diff.
+_OPERATOR_OWNED_SIGNATURES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"api returned false"),
+        "repo_description_sync_forge_api_false",
+    ),
+    (
+        re.compile(r"stored credential is expired or rejected"),
+        "config_sync_claude_credential_expired",
+    ),
+)
+
+# Stable gap-ids of the operator-owned classes above, used to recognize an
+# existing/filed ticket as operator-owned regardless of its state.
+_OPERATOR_OWNED_GAP_IDS: frozenset[str] = frozenset(
+    gap_id for _, gap_id in _OPERATOR_OWNED_SIGNATURES
+)
+
+
+def _operator_owned_gap_id(signature: str) -> str | None:
+    """Stable operator-owned gap-id when *signature* (already normalized via
+    ``_normalize_signature``) matches an operator-owned external failure class,
+    else ``None``.
+    """
+    for pattern, gap_id in _OPERATOR_OWNED_SIGNATURES:
+        if pattern.search(signature):
+            return gap_id
+    return None
+
 
 def _ticket_body(service: TicketService, ticket: object) -> str:
     """Best-effort read of a ticket's description body (for gap-id dedup)."""
@@ -273,25 +314,45 @@ def _ticket_body(service: TicketService, ticket: object) -> str:
         return ""
 
 
-def _existing_markers(service: TicketService) -> tuple[set[str], set[str]]:
-    """Normalized titles + embedded gap-ids of recent *open* run-health
-    tickets — a backstop against re-filing a proposal the agent already has.
+def _existing_markers(service: TicketService) -> tuple[set[str], set[str], set[str]]:
+    """Dedup keys of recent run-health tickets.
 
-    Terminal tickets (done/closed/errored) are ignored: a failure that
-    recurs after its ticket was closed must be re-filed, otherwise the
-    closed original's gap-id marker silently suppresses every follow-up.
+    Returns ``(title_keys, gap_ids, operator_gap_ids)``:
+
+    - ``title_keys`` / ``gap_ids`` — from *open* tickets only: a backstop
+      against re-filing a proposal the agent already has. Terminal tickets
+      (done/closed/errored) are ignored so a recurrence after the original
+      closed is re-filed.
+    - ``operator_gap_ids`` — stable gap-ids of operator-owned EXTERNAL
+      failure classes, collected from tickets in ANY state (open or
+      terminal). These failures are operator-remediable (mill cannot fix
+      them), so they must not be re-filed per board or after closure — a
+      single stable operator-owned ticket is kept, re-armed only when the
+      operator reopens/actions it.
     """
     title_keys: set[str] = set()
     gap_ids: set[str] = set()
+    operator_gap_ids: set[str] = set()
     for t in service.recent_proposals_for(SourceKind.RUN_HEALTH, limit=200):
-        if getattr(t, "state", None) in _DEDUP_IGNORED_STATES:
+        body = _ticket_body(service, t)
+        marker_gids = {m.strip() for m in _GAP_ID_RE.findall(body) if m.strip()}
+        terminal = getattr(t, "state", None) in _DEDUP_IGNORED_STATES
+        # Operator-owned external failure? Recognized by the normalized body
+        # signature OR by a known operator-owned gap-id marker — in EITHER
+        # state, so a closure does not re-arm a fresh refine->implement->
+        # retrospect no-diff cycle.
+        op_gid = _operator_owned_gap_id(_normalize_signature(body)) or next(
+            (g for g in marker_gids if g in _OPERATOR_OWNED_GAP_IDS), None
+        )
+        if op_gid:
+            operator_gap_ids.add(op_gid)
+        if terminal:
             continue
         title_keys.add(normalize(t.title)[:60])
-        for m in _GAP_ID_RE.findall(_ticket_body(service, t)):
-            gid = m.strip()
-            if gid:
+        for gid in marker_gids:
+            if gid not in _OPERATOR_OWNED_GAP_IDS:
                 gap_ids.add(gid)
-    return title_keys, gap_ids
+    return title_keys, gap_ids, operator_gap_ids
 
 
 def _file_drafts(
@@ -301,7 +362,7 @@ def _file_drafts(
     board_id: str,
 ) -> list[dict[str, Any]]:
     service = TicketService(settings, board_id=board_id)
-    seen_titles, seen_gaps = _existing_markers(service)
+    seen_titles, seen_gaps, seen_operator_gaps = _existing_markers(service)
     created: list[dict[str, Any]] = []
     triples = list(
         zip(result.draft_titles, result.draft_bodies, result.gap_ids, strict=True)
@@ -309,13 +370,31 @@ def _file_drafts(
     for title, body, gap_id in triples[:MAX_PROPOSALS]:
         key = normalize(title)[:60]
         gid = (gap_id or "").strip()
+        # Operator-owned external failure: the proposal matches a stable
+        # operator-owned signature class (or its gap-id is a known
+        # operator-owned marker). These are operator-remediable — mill cannot
+        # fix them — so the ticket is filed ONCE (any state) and re-filing is
+        # suppressed on every board/window and after closure, instead of
+        # burning a fresh refine->implement->retrospect no-diff cycle.
+        op_gid = _operator_owned_gap_id(_normalize_signature(f"{title} {body}")) or (
+            gid if gid in _OPERATOR_OWNED_GAP_IDS else None
+        )
+        if op_gid and op_gid in seen_operator_gaps:
+            log.warning(
+                "run_health: skipping re-file of operator-owned failure %r (gap_id=%r)",
+                title,
+                op_gid,
+            )
+            continue
         if key in seen_titles or (gid and gid in seen_gaps):
             log.warning(
                 "run_health: skipping duplicate proposal %r (gap_id=%r)", title, gid
             )
             continue
         seen_titles.add(key)
-        if gid:
+        if op_gid:
+            seen_operator_gaps.add(op_gid)
+        elif gid:
             seen_gaps.add(gid)
         full_body = f"{body}\n\n<!-- run-health-gap-id: {gap_id} -->"
         try:
