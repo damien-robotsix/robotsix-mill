@@ -287,6 +287,78 @@ def test_file_drafts_refiles_gap_of_closed_ticket(monkeypatch):
     assert [c["title"] for c in created] == ["run-health: repo desc"]
 
 
+def test_file_drafts_suppresses_operator_owned_after_closure(monkeypatch):
+    """An operator-owned external failure (forge token scope / stored
+    credential) is NOT re-filed per board or after its ticket closes — a
+    single stable operator-owned ticket is kept instead of a fresh
+    refine->implement->retrospect no-diff cycle."""
+    from robotsix_mill.core.states import State
+
+    s = Settings(data_dir="/tmp/rh-test")
+    svc = _FakeService()
+    svc._recent = [
+        SimpleNamespace(
+            id="old-closed",
+            title="run-health: repo_description_sync update failed",
+            state=State.CLOSED,
+        )
+    ]
+    svc._bodies = {
+        "old-closed": (
+            "repo_description_sync ... update failed (API returned False — "
+            "see forge log)\n\n"
+            "<!-- run-health-gap-id: repo_description_sync_forge_api_false -->"
+        )
+    }
+    monkeypatch.setattr(rhr, "TicketService", lambda settings, board_id: svc)
+
+    result = rhr.RunHealthResult(
+        draft_titles=["run-health: repo_description_sync update failed"],
+        draft_bodies=["repo_description_sync ... update failed (API returned False)"],
+        gap_ids=["repo_description_sync_forge_api_false"],
+    )
+    created = rhr._file_drafts(result, s, "sess-1", "robotsix-mill")
+    assert created == []
+
+
+def test_file_drafts_filed_operator_owned_once_then_suppressed(monkeypatch):
+    """A never-filed operator-owned failure is filed once; once a ticket for
+    the stable gap-id exists (any state), the same signature is suppressed."""
+    from robotsix_mill.core.states import State
+
+    s = Settings(data_dir="/tmp/rh-test")
+    svc = _FakeService()
+    monkeypatch.setattr(rhr, "TicketService", lambda settings, board_id: svc)
+
+    result = rhr.RunHealthResult(
+        draft_titles=["run-health: claude stored credential expired"],
+        draft_bodies=["stored credential is expired or rejected (claude)"],
+        gap_ids=["config_sync_claude_credential_expired"],
+    )
+    created = rhr._file_drafts(result, s, "sess-1", "robotsix-mill")
+    assert [c["title"] for c in created] == [
+        "run-health: claude stored credential expired"
+    ]
+
+    # Simulate the filed ticket having since closed; a recurrence must NOT
+    # spawn a fresh refine->implement->retrospect ticket.
+    svc._recent = [
+        SimpleNamespace(
+            id="filed-1",
+            title="run-health: claude stored credential expired",
+            state=State.CLOSED,
+        )
+    ]
+    svc._bodies = {
+        "filed-1": (
+            "stored credential is expired or rejected\n\n"
+            "<!-- run-health-gap-id: config_sync_claude_credential_expired -->"
+        )
+    }
+    created = rhr._file_drafts(result, s, "sess-1", "robotsix-mill")
+    assert created == []
+
+
 def test_pass_passes_board_id_to_agent(monkeypatch):
     """The agent is built with the target board so list_recent_tickets works."""
     s = Settings(data_dir="/tmp/rh-test", run_health_target_repo_id="robotsix-mill")
