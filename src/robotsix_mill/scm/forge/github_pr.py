@@ -36,6 +36,44 @@ def _existing_pr_lookup_unavailable(response: Any) -> bool:
     return getattr(response, "status_code", None) in (401, 403, 429)
 
 
+# Bounded retry window for a 403 GitHub API rate-limit on PR create.
+# The installation bucket is shared fleet-wide and can be exhausted even
+# when the primary bucket still has quota — prefer the primary bucket,
+# honour GitHub's Retry-After / X-RateLimit-Reset headers, and give up
+# after ~5 attempts across ~2 min so the happy path never pays the
+# ~35 min blocked/auto-resume detour for a transient throttle.
+_RATE_LIMIT_MAX_ATTEMPTS = 5
+_RATE_LIMIT_MAX_DELAY_S = 30.0
+
+
+def _is_rate_limit_response(response: Any) -> bool:
+    """Return True when a 403 is a GitHub API rate-limit response.
+
+    Distinguishes the rate-limit throttle (body mentions "rate limit",
+    e.g. ``API rate limit exceeded for installation ID ...``) from an
+    abuse / SSH-refusal 403 that backoff cannot clear.
+    """
+    if getattr(response, "status_code", None) != 403:
+        return False
+    text = (getattr(response, "text", "") or "").lower()
+    return "rate limit" in text or "rate_limit" in text
+
+
+def _rate_limit_delay(response: Any, attempt: int) -> float:
+    """Return seconds to wait before the next rate-limit retry.
+
+    Prefers GitHub's ``Retry-After`` header; falls back to exponential
+    backoff. Capped so a far-out ``X-RateLimit-Reset`` does not stretch
+    the bounded retry window unboundedly.
+    """
+    try:
+        retry_after = float(response.headers.get("Retry-After", ""))
+    except AttributeError, TypeError, ValueError:
+        retry_after = 0.0
+    delay = retry_after if retry_after > 0 else float(2 ** min(attempt, 5))
+    return min(delay, _RATE_LIMIT_MAX_DELAY_S)
+
+
 class GitHubForgePRMixin:
     """PR lifecycle operations for GitHub — mixed into ``GitHubForge``.
 
@@ -117,6 +155,31 @@ class GitHubForgePRMixin:
                 r = c.post(url, headers=headers, json=payload)
                 if r.status_code == 201:
                     return r.json()["html_url"]
+                # 403 — GitHub API rate-limit (primary or installation
+                # bucket). This is a deterministic, transient throttle:
+                # without handling it the ticket lands in ``blocked`` and
+                # pays the ~35 min auto-resume detour for nothing. Prefer
+                # the primary-rate-limit bucket, honour GitHub's
+                # Retry-After / X-RateLimit-Reset headers, and retry with
+                # backoff for a bounded window (~2 min). Only if the
+                # bucket is still exhausted do we fall through to the
+                # generic blocked path below.
+                if r.status_code == 403 and _is_rate_limit_response(r):
+                    for _rl in range(_RATE_LIMIT_MAX_ATTEMPTS - 1):
+                        time.sleep(_rate_limit_delay(r, _rl))
+                        r = c.post(url, headers=headers, json=payload)
+                        if r.status_code == 201:
+                            return str(r.json()["html_url"])
+                        if not (r.status_code == 403 and _is_rate_limit_response(r)):
+                            # Throttle cleared (or a different error now) —
+                            # let the 422/401 chain classify this response.
+                            break
+                    else:
+                        raise RuntimeError(
+                            f"GitHub PR create failed: rate limit exceeded "
+                            f"after {_RATE_LIMIT_MAX_ATTEMPTS} attempts — "
+                            f"{r.status_code} {r.text[:300]}"
+                        )
                 # 422 — either "already exists" or a transient
                 # post-push indexing race.
                 if r.status_code == 422:

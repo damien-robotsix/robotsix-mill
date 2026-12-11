@@ -6,6 +6,8 @@ stage-level monkeypatching: tests call the forge methods directly with a
 mocked transport.
 """
 
+import time
+
 import httpx as real_httpx
 import pytest
 
@@ -70,10 +72,19 @@ def _make_response(status_code, json_data, text=""):
     return resp
 
 
-def _mock_httpx(monkeypatch, *, post_response=None, get_map=None, patch_response=None):
+def _mock_httpx(
+    monkeypatch,
+    *,
+    post_response=None,
+    post_sequence=None,
+    get_map=None,
+    patch_response=None,
+):
     """Replace httpx.Client with a controllable mock.
 
     *post_response*: returned for every POST call.
+    *post_sequence*: optional list of responses consumed in order for POST
+        calls; falls back to *post_response* once exhausted.
     *get_map*: dict mapping URL substrings → FakeResponse for GET calls.
     *patch_response*: returned for every PATCH call.
     """
@@ -84,35 +95,55 @@ def _mock_httpx(monkeypatch, *, post_response=None, get_map=None, patch_response
         "patch_url": None,
     }
 
-    class MockClient:
-        def __init__(self, **kw):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-        def post(self, url, headers=None, json=None, **kwargs):
-            captured["post_payload"] = json
-            captured["post_url"] = url
-            return post_response or _make_response(500, {}, "error")
-
-        def patch(self, url, headers=None, json=None, **kwargs):
-            captured["patch_payload"] = json
-            captured["patch_url"] = url
-            return patch_response or _make_response(500, {}, "error")
-
-        def get(self, url, headers=None, params=None, **kwargs):
-            if get_map:
-                for key, resp in get_map.items():
-                    if key in url:
-                        return resp
-            return _make_response(404, [], "")
-
-    monkeypatch.setattr(real_httpx, "Client", MockClient)
+    monkeypatch.setattr(
+        real_httpx,
+        "Client",
+        lambda **kw: _FakeHttpClient(
+            post_response=post_response,
+            post_sequence=post_sequence,
+            get_map=get_map,
+            patch_response=patch_response,
+            captured=captured,
+        ),
+    )
     return captured
+
+
+class _FakeHttpClient:
+    """Minimal httpx.Client stand-in with scriptable responses."""
+
+    def __init__(
+        self, *, post_response, post_sequence, get_map, patch_response, captured
+    ):
+        self._post_response = post_response
+        self._post_sequence = list(post_sequence or [])
+        self._get_map = get_map or {}
+        self._patch_response = patch_response
+        self._captured = captured
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def post(self, url, headers=None, json=None, **kwargs):
+        self._captured["post_payload"] = json
+        self._captured["post_url"] = url
+        if self._post_sequence:
+            return self._post_sequence.pop(0)
+        return self._post_response or _make_response(500, {}, "error")
+
+    def patch(self, url, headers=None, json=None, **kwargs):
+        self._captured["patch_payload"] = json
+        self._captured["patch_url"] = url
+        return self._patch_response or _make_response(500, {}, "error")
+
+    def get(self, url, headers=None, params=None, **kwargs):
+        for key, resp in self._get_map.items():
+            if key in url:
+                return resp
+        return _make_response(404, [], "")
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +158,35 @@ def test_create_pr_201_returns_html_url(tmp_path, monkeypatch):
     forge = _forge(tmp_path)
     url = forge.open_merge_request(source_branch="feature/x", title="t", body="b")
     assert url == "https://github.com/o/r/pull/42"
+
+
+def test_create_pr_403_rate_limit_retries_then_succeeds(tmp_path, monkeypatch):
+    """A 403 rate-limit on the create POST is retried with backoff and
+    succeeds without surfacing an error (no blocked/auto-resume detour)."""
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    rate_limited = _make_response(
+        403, {}, "API rate limit exceeded for installation ID 12345"
+    )
+    ok = _make_response(201, {"html_url": "https://github.com/o/r/pull/5"})
+    _mock_httpx(monkeypatch, post_sequence=[rate_limited, ok])
+
+    forge = _forge(tmp_path)
+    url = forge.open_merge_request(source_branch="feature/x", title="t", body="b")
+    assert url == "https://github.com/o/r/pull/5"
+
+
+def test_create_pr_403_rate_limit_exhausted_raises_clear_reason(tmp_path, monkeypatch):
+    """After the bounded backoff window a persistent 403 still falls back
+    to the blocked path, but with a rate-limit-specific reason."""
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    rate_limited = _make_response(
+        403, {}, "API rate limit exceeded for installation ID 12345"
+    )
+    _mock_httpx(monkeypatch, post_response=rate_limited)
+
+    forge = _forge(tmp_path)
+    with pytest.raises(RuntimeError, match="rate limit exceeded"):
+        forge.open_merge_request(source_branch="feature/x", title="t", body="b")
 
 
 def test_create_pr_422_falls_back_to_existing_open_pr(tmp_path, monkeypatch):
