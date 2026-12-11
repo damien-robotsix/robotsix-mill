@@ -53,6 +53,19 @@ class TestBespokeAgentDefinition:
         assert d.description == ""
         assert d.level == 1  # default cheap tier
         assert d.web_knowledge is True  # ask_web_knowledge enabled by default
+        assert d.request_limit is None  # falls back to global setting
+
+    def test_request_limit_parses_and_validates(self):
+        """A per-agent ``request_limit`` is optional (None falls back to
+        the global setting) and, when set, must be >= 1."""
+        d = BespokeAgentDefinition.model_validate(
+            self._minimal_dict(request_limit=300),
+        )
+        assert d.request_limit == 300
+        with pytest.raises(ValueError):
+            BespokeAgentDefinition.model_validate(
+                self._minimal_dict(request_limit=0),
+            )
 
     def test_name_rejects_uppercase(self):
         with pytest.raises(ValueError, match="must match"):

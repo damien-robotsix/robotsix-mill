@@ -58,6 +58,15 @@ class BespokeAgentDefinition(BaseModel):
         default=True,
         description="enable the ask_web_knowledge gateway tool",
     )
+    request_limit: int | None = Field(
+        default=None,
+        ge=1,
+        description="Per-call pydantic request cap for this agent's tool "
+        "loop. None falls back to the global bespoke_request_limit "
+        "setting. Use a per-agent override to give one heavy checker "
+        "(e.g. component-security-audit) a bounded budget without "
+        "inflating every bespoke agent's default.",
+    )
     system_prompt: str = Field(
         description="operator-authored prompt; the entire prompt body",
     )
