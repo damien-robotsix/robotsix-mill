@@ -26,6 +26,11 @@ def test_module_curator_system_prompt_covers_all_drift_classes():
     assert "one module per ticket" in p
     # Module consolidation (grouping or merging similar modules) must be covered.
     assert "consolidat" in p
+    # Fixture-aware reorg: moved tests must not silently lose a fixture defined
+    # in a conftest that stays behind (triaged gap
+    # module-curator-reorg-conftest-fixture-scoping).
+    assert "conftest" in p
+    assert "fixture" in p
     # Must be read-only
     assert (
         "read-only" in p

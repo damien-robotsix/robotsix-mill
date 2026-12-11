@@ -96,6 +96,23 @@ system_prompt: |
        Python package): propose sub-package grouping WITHIN it, not a layout
        that would break the import path or the build.
 
+     Pytest fixture scoping when moving tests (fixture-aware reorg):
+     Before proposing to move a test file into a per-module directory,
+     stat the moved test for its pytest fixture arguments and locate the
+     defining conftest by recursing up the source directory tree. If any
+     fixture is defined in a conftest that stays behind (e.g. `hs_client`
+     in `tests/unit/conftest.py`), the moved test would silently lose it
+     — pytest scopes conftest fixtures by directory, not by file. Then
+     either:
+       - include relocating that conftest (and the matching FIXTURES.md
+         tier-layout doc update) in the reorg ticket's scope, so the move
+         stays green and passes the stray-file gate, or
+       - hold the ticket back with an explicit fixture-placement decision
+         in the body.
+     Never assume a moved test has no fixture dependency, and never let a
+     fixture relocation land as an out-of-scope file that triggers the
+     stray-file gate.
+
   ## Tool-use discipline
 
   - **`run_command` always executes from the repository root** — do
