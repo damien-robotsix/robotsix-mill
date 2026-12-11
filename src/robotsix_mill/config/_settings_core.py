@@ -582,10 +582,14 @@ class _CoreSettings(BaseModel):
     # Per-call cap for bespoke per-repo periodic agents. Bespoke
     # agents previously ran on pydantic-ai's implicit default of 50
     # (no usage_limits passed) and broad checkers like
-    # security-posture-audit saturated it on genuine runs; 80 matches
-    # the audit agent's budget for the same workload class.
+    # security-posture-audit saturated it on genuine runs; 80 matched
+    # the audit agent's budget for the same workload class, but the
+    # component-security-audit bespoke run on robotsix-website kept
+    # outgrowing it (recurring pydantic-ai usage-limit error), so the
+    # default was raised to 160 to keep a similar headroom ratio over
+    # that heavier genuine scan.
     bespoke_request_limit: int = Field(
-        default=80,
+        default=160,
         ge=1,
         description="Per-call request cap for bespoke per-repo periodic agents' tool loops.",
     )

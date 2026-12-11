@@ -707,7 +707,7 @@
           "type": "integer"
         },
         "bespoke_request_limit": {
-          "default": 80,
+          "default": 160,
           "description": "Per-call request cap for bespoke per-repo periodic agents' tool loops.",
           "minimum": 1,
           "title": "Bespoke Request Limit",
