@@ -153,7 +153,14 @@ def run_bespoke_agent(
         + "Perform the inspection and return your result."
     )
 
-    limits = UsageLimits(request_limit=settings.bespoke_request_limit)
+    # A per-agent ``request_limit`` on the definition overrides the global
+    # ``bespoke_request_limit`` setting, so one heavy checker (e.g.
+    # component-security-audit) can declare a bounded budget in its own
+    # YAML without inflating every bespoke agent's default. None (the
+    # common case) falls back to the shared setting.
+    limits = UsageLimits(
+        request_limit=definition.request_limit or settings.bespoke_request_limit
+    )
     try:
         result = run_agent(
             agent,

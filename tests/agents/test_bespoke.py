@@ -512,3 +512,31 @@ def test_run_sync_receives_settings_request_limit(settings, monkeypatch, limit):
     limits = handle.kwargs.get("usage_limits")
     assert limits is not None
     assert limits.request_limit == limit
+
+
+def test_per_agent_request_limit_overrides_settings(settings, monkeypatch):
+    """A per-agent ``request_limit`` on the definition overrides the
+    global bespoke_request_limit setting — the lever that lets a heavy
+    checker (e.g. component-security-audit) declare a bounded budget in
+    its own YAML without inflating every bespoke agent's default."""
+    settings.bespoke_request_limit = 80
+    handle = _RecordingHandle()
+
+    from robotsix_mill.agents import base, retry
+
+    monkeypatch.setattr(base, "build_agent", lambda *a, **k: object())
+    monkeypatch.setattr(base, "_safe_close", lambda agent: None)
+    monkeypatch.setattr(retry, "run_agent", lambda agent, fn, **k: fn(handle))
+
+    definition = BespokeAgentDefinition(
+        name="limit-test",
+        interval_seconds=3600,
+        system_prompt="You are a checker.",
+        request_limit=300,
+    )
+
+    run_bespoke_agent(settings=settings, definition=definition)
+
+    limits = handle.kwargs.get("usage_limits")
+    assert limits is not None
+    assert limits.request_limit == 300
