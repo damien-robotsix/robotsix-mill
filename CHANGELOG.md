@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.7](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.6...v0.25.7) (2026-12-11)
+
+
+### Bug Fixes
+
+* mill: retry GitHub PR create on 403 rate-limit with backoff instead of blocking (20261211T095920Z-mill-retry-github-pr-create-on-403-rate-99f3) ([#3722](https://github.com/damien-robotsix/robotsix-mill/issues/3722)) ([31bffab](https://github.com/damien-robotsix/robotsix-mill/commit/31bffab066471bbcb943d8b730a4e301f7120b18))
+
 ## [0.25.6](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.5...v0.25.6) (2026-12-10)
 
 
