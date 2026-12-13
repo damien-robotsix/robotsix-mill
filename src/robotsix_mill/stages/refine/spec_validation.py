@@ -346,7 +346,9 @@ _PINNED_DEP_CLASS_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bpinned\s+(?:rev|sha|commit|revision)\b", re.IGNORECASE),
     re.compile(r"\bat the pinned rev\b", re.IGNORECASE),
     # "already shipped / fixed / implemented elsewhere" claims.
-    re.compile(r"\balready\s+(?:shipped|fixed|implemented|landed|addressed)\b", re.IGNORECASE),
+    re.compile(
+        r"\balready\s+(?:shipped|fixed|implemented|landed|addressed)\b", re.IGNORECASE
+    ),
     re.compile(r"\bshipped\s+elsewhere\b", re.IGNORECASE),
     # "no new library / dependency needed" (implies a symbol exists at
     # the pinned rev without verifying it).
