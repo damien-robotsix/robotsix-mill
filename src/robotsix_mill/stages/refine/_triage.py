@@ -56,6 +56,7 @@ from .spec_validation import (
     _draft_has_complete_spec,
     _fast_path_scope_checks,
     _parity_gate_blocks,
+    _pinned_dep_gate_blocks,
     _sync_check_gate_blocks,
 )
 
@@ -1084,6 +1085,34 @@ def handle_triage_decision(
             ticket.id,
             parity_gate_block,
         )
+    # --- git-pinned shared-dependency / origin-main-HEAD premise gate ---
+    # A draft whose "no change warranted" / "shared dependency cannot
+    # substitute" / "fix already shipped elsewhere" / "no new library
+    # needed" conclusion rests on a claim about a git-pinned shared
+    # dependency (robotsix-http, robotsix-ui) or about origin/main HEAD
+    # state cannot be APPROVEd from the fast-path's shallow reading: the
+    # fast-path never resolves the actually-pinned rev (assuming the
+    # fleet-current HEAD of the shared dep is what the repo pins) and
+    # never checks that origin/main HEAD actually contains the cited
+    # fix (a `git revert` leaves it in history while absent at HEAD).
+    # Live robotsix-central-deploy (2026-12): pinned robotsix-http rev
+    # c5794723 asserted to ship `fastapi.py` / `testing.py` when it
+    # ships only client.py + retry.py; commits "already shipped" at
+    # origin/main when they were absent at HEAD — the implement pass
+    # produced empty diffs or a 3-day BLOCKED ASK_USER.  Fall through to
+    # the full refine agent, whose prompt rule
+    # (agent_definitions/refine.yaml) resolves the pinned rev and
+    # confirms the claimed symbol / the origin/main HEAD state before
+    # APPROVE can stand.
+    pinned_dep_gate_block = _pinned_dep_gate_blocks(f"{ticket.title}\n\n{draft}")
+    if pinned_dep_gate_block:
+        log.info(
+            "%s: git-pinned shared-dependency/origin-main premise gate — "
+            "matched %r; falling through to the full refine agent for "
+            "premise verification",
+            ticket.id,
+            pinned_dep_gate_block,
+        )
     if (
         draft.strip()
         and (
@@ -1092,6 +1121,7 @@ def handle_triage_decision(
         )
         and not sync_check_block
         and not parity_gate_block
+        and not pinned_dep_gate_block
     ):
         # --- fast-path pre-checks: emptiness + scope ---
         scope_checks = _fast_path_scope_checks(draft)

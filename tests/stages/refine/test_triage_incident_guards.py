@@ -660,3 +660,113 @@ def test_decision_non_adoption_draft_still_fast_paths(ctx_factory):
 
     assert outcome is not None
     assert "mechanical draft fast-path" in (outcome.note or "")
+
+
+# ===========================================================================
+# handle_triage_decision — git-pinned shared-dependency / origin-main-HEAD
+# premise gate
+# ===========================================================================
+
+
+def test_pinned_dep_gate_blocks_unverified_http_symbol_claim():
+    """A draft concluding 'no new library needed' because a symbol exists
+    at the pinned rev of robotsix-http blocks the fast-path — the
+    fast-path never resolves the actually-pinned rev, so the claim is
+    unverified (live robotsix-central-deploy 906a: `fastapi.py` asserted
+    at pinned rev c5794723 when it ships only client.py + retry.py)."""
+    sv = _spec_validation()
+    incident = (
+        "use robotsix_http.fastapi.register_exception_handlers and "
+        "create_health_router at the pinned rev — no new library needed"
+    )
+    assert sv._pinned_dep_gate_blocks(incident) is not None
+    plain = "Add the foo_enabled flag to src/robotsix_mill/config/settings.py"
+    assert sv._pinned_dep_gate_blocks(plain) is None
+
+
+def test_pinned_dep_gate_blocks_origin_main_head_claim():
+    """A draft concluding 'no code change — fix already shipped elsewhere'
+    on the strength of commits that may not be present at origin/main HEAD
+    blocks the fast-path (live robotsix-central-deploy 36b5)."""
+    sv = _spec_validation()
+    incident = (
+        "no code change — the fix was already shipped elsewhere "
+        "(c5794723, 3452774c) and origin/main HEAD contains it"
+    )
+    assert sv._pinned_dep_gate_blocks(incident) is not None
+
+
+def test_pinned_dep_gate_blocks_ui_export_claim():
+    """A draft asserting a git-pinned shared dependency exports a symbol
+    at a pinned SHA blocks the fast-path (live robotsix-central-deploy
+    8e69: robotsix-ui `fetch_assets`)."""
+    sv = _spec_validation()
+    incident = (
+        "robotsix-ui exports fetch_assets at the pinned sha, so the "
+        "shared dependency cannot substitute — no code change warranted"
+    )
+    assert sv._pinned_dep_gate_blocks(incident) is not None
+
+
+def test_pinned_dep_gate_does_not_block_plain_draft():
+    """A mechanical draft with no git-pinned dependency / origin-main
+    claim is not blocked by the premise gate."""
+    sv = _spec_validation()
+    plain = "Bump the timeout to 30s in src/robotsix_mill/config/settings.py"
+    assert sv._pinned_dep_gate_blocks(plain) is None
+
+
+def test_decision_pinned_dep_premise_falls_through_to_refine(ctx_factory):
+    """A draft whose 'no change / already shipped' conclusion rests on a
+    claim about a git-pinned shared dependency or origin/main HEAD is NOT
+    auto-approved by the mechanical fast-path — it falls through to the
+    full refine agent (None), even for a deterministic source."""
+    ctx = ctx_factory()
+    draft = (
+        "no code change — the fix was already shipped elsewhere "
+        "(c5794723, 3452774c) and origin/main HEAD contains it"
+    )
+    t = _ticket(
+        ctx,
+        "no change — fix already shipped elsewhere",
+        draft,
+        source=SourceKind.AUDIT,
+    )
+    ws = ctx.service.workspace(t)
+
+    assert (
+        _triage.handle_triage_decision(
+            ctx,
+            t,
+            draft,
+            None,
+            ws,
+            ctx.settings,
+            _triage_result("REFINE", "already shipped"),
+        )
+        is None
+    )
+
+
+def test_decision_plain_draft_still_fast_paths(ctx_factory):
+    """A mechanical draft that does NOT rest on a git-pinned shared
+    dependency / origin/main HEAD claim still fast-path auto-approves on
+    a deterministic source — the premise gate only blocks unverified
+    dependency/HEAD claims."""
+    ctx = ctx_factory()
+    draft = "Bump the timeout to 30s in src/robotsix_mill/config/settings.py"
+    t = _ticket(ctx, "Bump a timeout", draft, source=SourceKind.AUDIT)
+    ws = ctx.service.workspace(t)
+
+    outcome = _triage.handle_triage_decision(
+        ctx,
+        t,
+        draft,
+        None,
+        ws,
+        ctx.settings,
+        _triage_result("REFINE", "bump timeout"),
+    )
+
+    assert outcome is not None
+    assert "mechanical draft fast-path" in (outcome.note or "")

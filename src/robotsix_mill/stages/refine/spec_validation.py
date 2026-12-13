@@ -307,3 +307,88 @@ def _parity_gate_blocks(text: str) -> str | None:
     if demand is not None:
         return demand
     return _adoption_class_marker(text)
+
+
+# ---------------------------------------------------------------------------
+# git-pinned shared-dependency / origin-main-HEAD premise gate
+# ---------------------------------------------------------------------------
+#
+# A draft whose conclusion ("no code change warranted", "the shared
+# dependency cannot substitute", "fix already shipped elsewhere", "no
+# new library needed") rests on a claim about a git-pinned shared
+# dependency (robotsix-http, robotsix-ui, …) or about origin/main HEAD
+# state is the exact failure mode recorded on robotsix-central-deploy
+# (2026-12): specs were auto-approved asserting `robotsix_http.testing`
+# / `robotsix_http.fastapi.register_exception_handlers` /
+# `create_health_router` exist at the pinned rev (c5794723 = v0.3.3,
+# which ships only client.py + retry.py) and that commits c5794723 /
+# 3452774c "already shipped the fix" at origin/main — all false.  The
+# mechanical fast-path never resolves the actually-pinned rev (it does
+# not assume the fleet-current HEAD of the shared dep is what the repo
+# pins) and never checks that origin/main HEAD actually contains the
+# cited fix (a `git revert` leaves the original fix in history while
+# absent at HEAD), so its "no change" conclusion is unverified and the
+# implement pass later produces an empty diff or stalls in a BLOCKED
+# ASK_USER.  Such a draft MUST fall through to the full refine agent,
+# whose prompt rule (agent_definitions/refine.yaml) resolves the pinned
+# rev and confirms the claimed symbol / the origin/main HEAD state
+# before auto-approving.
+
+# Class markers: the spec's scope asserts a fact about a git-pinned
+# shared dependency or about origin/main HEAD.  Small, extensible list —
+# no NLP generalisation (same convention as the detectors above).
+_PINNED_DEP_CLASS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Named git-pinned shared dependencies.
+    re.compile(r"\brobotsix[-_]http\b", re.IGNORECASE),
+    re.compile(r"\brobotsix[-_]ui\b", re.IGNORECASE),
+    # Explicit pin-rev / pin-sha language.
+    re.compile(r"\bgit-pinned\b", re.IGNORECASE),
+    re.compile(r"\bpinned\s+(?:rev|sha|commit|revision)\b", re.IGNORECASE),
+    re.compile(r"\bat the pinned rev\b", re.IGNORECASE),
+    # "already shipped / fixed / implemented elsewhere" claims.
+    re.compile(r"\balready\s+(?:shipped|fixed|implemented|landed|addressed)\b", re.IGNORECASE),
+    re.compile(r"\bshipped\s+elsewhere\b", re.IGNORECASE),
+    # "no new library / dependency needed" (implies a symbol exists at
+    # the pinned rev without verifying it).
+    re.compile(r"\bno new lib(?:rary)? needed\b", re.IGNORECASE),
+    re.compile(r"\bno new dep(?:endency)? needed\b", re.IGNORECASE),
+    # Substitution-impossibility conclusions.
+    re.compile(r"\bcannot substitute\b", re.IGNORECASE),
+    re.compile(r"\bsubstitution is impossible\b", re.IGNORECASE),
+    # origin/main HEAD-state claims.
+    re.compile(r"\borigin/main\b", re.IGNORECASE),
+)
+
+
+def _pinned_dep_class_marker(text: str) -> str | None:
+    """Return the matched substring of the first git-pinned
+    shared-dependency / origin-main-HEAD premise pattern in *text*, or
+    ``None``.
+
+    Pure function — used by the refine fast-path gate to decide whether
+    a draft's conclusion rests on a claim about a git-pinned shared
+    dependency or about origin/main HEAD state.
+    """
+    for pattern in _PINNED_DEP_CLASS_PATTERNS:
+        m = pattern.search(text or "")
+        if m is not None:
+            return m.group(0)
+    return None
+
+
+def _pinned_dep_gate_blocks(text: str) -> str | None:
+    """Return the matched marker when the refine fast-path must NOT
+    auto-approve *text*, else ``None``.
+
+    Blocks a draft whose "no change" / "cannot substitute" / "already
+    shipped elsewhere" / "no new library needed" conclusion rests on a
+    claim about a git-pinned shared dependency or about origin/main HEAD
+    state (live robotsix-central-deploy 2026-12: pinned robotsix-http
+    rev c5794723 asserted to ship `fastapi.py` / `testing.py` when it
+    ships only client.py + retry.py; commits "already shipped" at
+    origin/main when they were absent at HEAD).  Falls through to the
+    full refine agent, whose prompt rule resolves the actually-pinned
+    rev and confirms the claimed symbol / the origin/main HEAD state
+    before the spec can stand.
+    """
+    return _pinned_dep_class_marker(text)
