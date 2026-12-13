@@ -140,6 +140,25 @@ def _looks_like_path(token: str) -> bool:
     return token in _COMMON_EXTLESS_PATHS
 
 
+def _resolve_claimed_path(repo_dir: Path, raw: str) -> Path | None:
+    """Resolve a claimed path against *repo_dir*, applying the ``src/``-prefixed
+    fallback the read tools use (see AGENT.md's module-taxonomy note).
+
+    A summary often names a module by its import path
+    (``robotsix_mill/core/x.py``) while the file actually lives under
+    ``src/robotsix_mill/core/x.py``.  Probe the literal path first, then the
+    ``src/``-prefixed candidate, and return the first that exists — ``None``
+    only when every resolution is genuinely absent.
+    """
+    candidates = [repo_dir / raw]
+    if not raw.startswith("src/"):
+        candidates.append(repo_dir / "src" / raw)
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def _verify_summary_claims(
     summary: str,
     repo_dir: Path,
@@ -186,8 +205,8 @@ def _verify_summary_claims(
     # Check each claimed path against the filesystem and git diff.
     changed_files: set[str] | None = None
     for raw in claimed_paths:
-        file_path = repo_dir / raw
-        if not file_path.exists():
+        file_path = _resolve_claimed_path(repo_dir, raw)
+        if file_path is None:
             # A bare file name ("Created 18 tests in test_utils.py") is
             # how the agent usually refers to a file it just wrote; it is
             # not a claim that the file sits at the repo root.  Resolve it
@@ -214,8 +233,13 @@ def _verify_summary_claims(
             # unavailable (no git repo, no HEAD) we skip the check.
             if changed_files is None:
                 changed_files = _collect_changed_files(repo_dir, target_branch)
-            if changed_files is not None and raw not in changed_files:
-                missing.append(raw)
+            if changed_files is not None:
+                # A claim naming the file by import path resolves under
+                # ``src/``; the branch diff names the on-disk path, so check
+                # both forms.
+                resolved_rel = file_path.relative_to(repo_dir).as_posix()
+                if raw not in changed_files and resolved_rel not in changed_files:
+                    missing.append(raw)
 
     return missing
 
@@ -756,7 +780,7 @@ class ImplementationLogicMixin(_ImplementationEditingMixin, _ImplementStageBase)
             # "registered release-please-config.json in docs/modules.yaml" —
             # and blocking on that strands a ticket whose work did land.
             # Re-prompt once (above), then accept with a warning.
-            absent = [p for p in missing if not (repo_dir / p).exists()]
+            absent = [p for p in missing if _resolve_claimed_path(repo_dir, p) is None]
             if not absent:
                 log.warning(
                     "%s: summary names %s without a branch diff, but every "

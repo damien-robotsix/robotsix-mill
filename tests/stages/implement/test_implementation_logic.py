@@ -2125,6 +2125,29 @@ class TestVerifySummaryClaims:
         )
         assert missing == []
 
+    def test_src_prefixed_module_claim_not_flagged_when_on_disk(self, tmp_path):
+        """A summary naming a module by its import path (without the ``src/``
+        prefix) must not be held when the tracked module exists under ``src/``.
+
+        Regression for the verify gate's existence probe, which resolved
+        claimed paths against the repo root and ignored the ``src/``-prefixed
+        fallback the read tools apply (AGENT.md module-taxonomy note).
+        robotsix-mill blocked twice on this — ``implement/_no_change.py``
+        and ``refine/spec_validation.py`` both existed at HEAD."""
+        repo_dir = self._repo(
+            tmp_path,
+            files=[
+                "src/robotsix_mill/stages/refine/spec_validation.py",
+            ],
+        )
+        missing = _verify_summary_claims(
+            "created `robotsix_mill/stages/refine/spec_validation.py` "
+            "with the complete implementation",
+            repo_dir,
+            "ticket-1",
+        )
+        assert missing == []
+
     def test_non_path_claims_ignored(self, tmp_path):
         repo_dir = self._repo(tmp_path)
         missing = _verify_summary_claims(
@@ -2472,6 +2495,46 @@ class TestRunSummaryVerification:
         assert mod._verify_summary_claims(summary, repo_dir, "ticket-1") == [
             ".github/workflows/bump.yml"
         ]
+        result = _Stage._run_summary_verification(
+            ticket=FakeTicket(),
+            repo_dir=repo_dir,
+            summary=summary,
+            ic=_ic(feedback="[VERIFY] Verification failed: x was claimed ..."),
+            updated_ref_files=None,
+            updated_prev_summary=None,
+            new_msgs=None,
+        )
+        assert result is None
+
+    def test_accepts_src_prefixed_tracked_module_that_exists_on_disk(
+        self, tmp_path, monkeypatch
+    ):
+        """A tracked ``src/robotsix_mill/...`` module named by import path is
+        never held by the verify gate when it exists on disk — the existence
+        probe must apply the ``src/``-prefixed fallback instead of resolving
+        only against the repo root.
+
+        Regression: robotsix-mill wrongly blocked on
+        ``implement/_no_change.py`` and ``refine/spec_validation.py``, both
+        present at HEAD."""
+        from robotsix_mill.stages.implement import implementation_logic as mod
+
+        repo_dir = tmp_path / "repo"
+        module = repo_dir / "src" / "robotsix_mill" / "stages" / "refine"
+        module.mkdir(parents=True)
+        (module / "spec_validation.py").write_text("def validate():\n    pass\n")
+        # The branch genuinely modified the module (it "existed all along and
+        # contained the complete implementation"), so the git diff names the
+        # on-disk ``src/``-prefixed path.
+        monkeypatch.setattr(
+            mod,
+            "_collect_changed_files",
+            lambda *a, **k: {"src/robotsix_mill/stages/refine/spec_validation.py"},
+        )
+        summary = (
+            "created `robotsix_mill/stages/refine/spec_validation.py` "
+            "with the complete implementation"
+        )
         result = _Stage._run_summary_verification(
             ticket=FakeTicket(),
             repo_dir=repo_dir,
