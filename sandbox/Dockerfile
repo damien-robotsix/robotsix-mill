@@ -56,7 +56,7 @@ RUN apt-get update \
 #
 # Image-size impact: the Node.js runtime adds ~130 MB (with bundled npm)
 # on top of Chromium (~300 MB) and Dart (~250 MB).
-ARG NODE_VERSION=22.23.5
+ARG NODE_VERSION=22.24.0
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "$ARCH" in \
          amd64) NARCH=x64 ;; \

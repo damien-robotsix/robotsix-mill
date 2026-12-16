@@ -212,7 +212,7 @@ RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
 # The tarball is fetched at build time (docker build has full host network;
 # the runtime egress proxy blocks nodejs.org). Multi-arch handled like the
 # Docker CLI layer.
-ARG NODE_VERSION=22.23.5
+ARG NODE_VERSION=22.24.0
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "$ARCH" in \
          amd64) NARCH=x64 ;; \
