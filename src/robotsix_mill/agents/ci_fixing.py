@@ -30,7 +30,7 @@ from .prompt_blocks import section
 class CiFixResult(BaseModel):
     """Structured output from the CI-fix agent."""
 
-    status: Literal["DONE", "FAILED", "OUT_OF_SCOPE"]
+    status: Literal["DONE", "FAILED", "OUT_OF_SCOPE", "TOOLCHAIN_MISSING"]
     summary: str
     updated_memory: str = ""
     pattern_category: str = ""
@@ -39,6 +39,11 @@ class CiFixResult(BaseModel):
     out_of_scope_reason: str = ""
     failing_check: str = ""  # populated for DONE (check(s) fixed) and OUT_OF_SCOPE
     required_change_area: str = ""
+    # Populated for TOOLCHAIN_MISSING: the absent binary (e.g. "flutter" /
+    # "dart") and the stable mill-infra gap id used for dedup
+    # (ci_fix_missing_dart_toolchain).
+    toolchain: str = ""
+    gap_id: str = ""
 
 
 def _apply_ci_fix_checkpoint(

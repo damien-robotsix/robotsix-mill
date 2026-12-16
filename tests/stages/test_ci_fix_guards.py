@@ -7,6 +7,8 @@ Shared helpers are imported from the parent ``test_ci_fix`` module; the autouse
 module-level autouse fixtures do not apply across modules.
 """
 
+from pathlib import Path
+
 import pytest
 
 from robotsix_mill.agents.ci_fixing import CiFixResult
@@ -16,6 +18,7 @@ from robotsix_mill.scm.forge import github
 from robotsix_mill.scm.vcs import git_ops
 from robotsix_mill.stages.ci_fix import (
     CIFixStage,
+    _required_toolchain_binaries,
 )
 from robotsix_mill.stages.ci_fix_helpers import (
     _build_failing_summary,
@@ -1062,3 +1065,136 @@ def test_deterministic_failure_still_spawns_fix_ticket(tmp_path, monkeypatch):
     assert rerun_calls == []
     fixes = ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)
     assert len(fixes) == 1
+
+
+# ---
+# Missing-language-toolchain short-circuit
+# ---
+
+
+def test_required_toolchain_binaries_detects_flutter_repo(tmp_path):
+    """Only a Flutter/Dart repo (pubspec.yaml present) requires a non-Python
+    toolchain; every other repo returns [] so the gate is a no-op."""
+    assert _required_toolchain_binaries(str(tmp_path)) == []
+    (tmp_path / "pubspec.yaml").write_text("name: app\n")
+    assert _required_toolchain_binaries(str(tmp_path)) == ["dart", "flutter"]
+
+
+def _flutter_failing_ci(monkeypatch):
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "check_status",
+        lambda self, *, source_branch, require_checks=False: {
+            "conclusion": "failure",
+            "failing": [
+                {
+                    "name": "flutter analyze",
+                    "summary": "err",
+                    "text": None,
+                    "annotations": [],
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        github.GitHubForge,
+        "pr_status",
+        lambda self, *, source_branch, require_checks=False: {"sha": "abc123"},
+    )
+
+
+def test_missing_toolchain_short_circuits_before_agent(tmp_path, monkeypatch):
+    """When a Flutter repo's sandbox lacks dart/flutter, the ci_fix stage
+    BLOCKs with a deterministic gap_id note (never a no-diff/OUT_OF_SCOPE/
+    ASK_USER verdict), files ONE deduped mill-infra routing ticket, and does
+    NOT dispatch the agent into the futile fix loop."""
+    ctx = _gh(tmp_path)
+    _flutter_failing_ci(monkeypatch)
+
+    probe_calls = []
+
+    def fake_probe(*a, **k):
+        probe_calls.append(k)
+        return (0, "MISSING:flutter\nMISSING:dart\n")
+
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.sandbox.run",
+        fake_probe,
+    )
+
+    agent_calls = []
+
+    def fake_agent(**k):
+        agent_calls.append(1)
+        return CiFixResult(status="DONE", summary="ok")
+
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.run_ci_fix_agent",
+        fake_agent,
+    )
+
+    t = _fixing_ci(ctx)
+    repo_dir = _setup_repo(ctx, t)
+    (Path(repo_dir) / "pubspec.yaml").write_text("name: app\n")
+
+    out = CIFixStage().run(t, ctx)
+    assert out.next_state is State.BLOCKED
+    assert "ci_fix_missing_dart_toolchain" in out.note
+    assert "flutter" in out.note
+    # The agent was never dispatched — the loop was short-circuited.
+    assert agent_calls == []
+    # The probe used the cheap no-install path.
+    assert probe_calls and probe_calls[0].get("install_project") is False
+    # A single deduped mill-infra routing ticket was filed for the gap.
+    matches = [
+        x
+        for x in ctx.service.list()
+        if "ci_fix_missing_dart_toolchain" in (x.title or "")
+    ]
+    assert len(matches) == 1
+
+
+def test_missing_toolchain_routing_ticket_dedups_across_repeats(tmp_path, monkeypatch):
+    """Re-running the same toolchain-gap short-circuit does not file a second
+    mill-infra routing ticket (dedup on the stable gap_id title)."""
+    ctx = _gh(tmp_path)
+    t = _fixing_ci(ctx)
+    stage = CIFixStage()
+    out1 = stage._toolchain_missing_outcome(t, ctx, ["flutter", "dart"])
+    out2 = stage._toolchain_missing_outcome(t, ctx, ["flutter", "dart"])
+    assert out1.next_state is State.BLOCKED
+    assert out2.next_state is State.BLOCKED
+    assert "ci_fix_missing_dart_toolchain" in out1.note
+    matches = [
+        x
+        for x in ctx.service.list()
+        if "ci_fix_missing_dart_toolchain" in (x.title or "")
+    ]
+    assert len(matches) == 1
+
+
+def test_sandbox_missing_toolchain_probe_failure_falls_through(tmp_path, monkeypatch):
+    """If the sandbox probe itself fails (infra down), the gate returns []
+    and the normal agent path runs instead of asserting a bogus gap."""
+    ctx = _gh(tmp_path)
+
+    def raise_probe(*a, **k):
+        raise RuntimeError("docker down")
+
+    monkeypatch.setattr("robotsix_mill.stages.ci_fix.sandbox.run", raise_probe)
+    stage = CIFixStage()
+    assert stage._sandbox_missing_toolchain(ctx, tmp_path, ["dart", "flutter"]) == []
+
+
+def test_handle_missing_toolchain_passes_when_toolchain_present(tmp_path, monkeypatch):
+    """Once the toolchain is provisioned in the sandbox, the gate is a no-op
+    (self-clearing): the agent runs normally."""
+    ctx = _gh(tmp_path)
+    (tmp_path / "pubspec.yaml").write_text("name: app\n")
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.sandbox.run",
+        lambda *a, **k: (0, "/usr/local/bin/flutter\n/usr/local/bin/dart\n"),
+    )
+    stage = CIFixStage()
+    t = _fixing_ci(ctx)
+    assert stage._handle_missing_toolchain(t, ctx, str(tmp_path)) is None
