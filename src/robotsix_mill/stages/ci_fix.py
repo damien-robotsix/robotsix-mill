@@ -21,7 +21,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .. import sandbox
 from ..agents.ci_fixing import CiFixResult, run_ci_fix_agent
+from ..agents.report_issue import make_report_issue_tool
 from ..agents.runners.diagnostic_events import emit_diagnostic_event
 from ..agents.runners.pass_runner import load_memory, persist_memory
 from ..agents.runners.repo_setting_block_runner import (
@@ -130,6 +132,13 @@ _CI_PUSH_RETRY_BUDGET = 3
 # Records the merged dependency-fix ticket id a stale out-of-scope failure
 # was already re-checked against, so the re-check fires once per fix.
 _CI_MERGED_RECHECK = "ci_fix_merged_recheck.txt"
+
+# Stable mill-infra gap id for "the repo needs a language toolchain (e.g.
+# dart/flutter) that the network-isolated ci-fix sandbox does not have".
+# Used as the dedup key for the single mill-infra routing ticket filed once
+# per repo+toolchain, and stamped into every short-circuit note so the gap
+# is infra-visible and greppable.
+_MISSING_TOOLCHAIN_GAP_ID = "ci_fix_missing_dart_toolchain"
 
 
 def _is_budget_cap_error(exc: BaseException) -> bool:
@@ -463,6 +472,20 @@ def _enrich_reused_fix_spec(
             log.warning("%s: failed to re-drive parked fix after spec update", fix_id)
 
 
+def _required_toolchain_binaries(repo_dir: str | Path) -> list[str]:
+    """Return the language-toolchain binaries *repo_dir* needs to reproduce CI.
+
+    Currently a Flutter/Dart repo (a ``pubspec.yaml`` at the repo root)
+    requires both ``dart`` and ``flutter`` in the ci-fix sandbox. Returns
+    ``[]`` when the repo has no such requirement, so the deterministic
+    toolchain-missing gate is a no-op for every other repo. Pure function —
+    no sandbox or network access.
+    """
+    if (Path(repo_dir) / "pubspec.yaml").exists():
+        return ["dart", "flutter"]
+    return []
+
+
 class CIFixStage(Stage):
     """Check forge CI status and run automated fix logic to resolve CI failures on the ticket branch."""
 
@@ -607,6 +630,21 @@ class CIFixStage(Stage):
         )
         if non_fixable_outcome is not None:
             return non_fixable_outcome
+
+        # --- Missing-language-toolchain short-circuit (before the LLM agent) ---
+        # When the repo needs a language toolchain the network-isolated
+        # ci-fix sandbox lacks (e.g. dart/flutter for a Flutter repo), the
+        # agent cannot reproduce or verify the failure locally, so its fix
+        # loop produces low-value outcomes (no-diff 'already-satisfied',
+        # OUT_OF_SCOPE on inference, ASK_USER blocks, crashes) that verify
+        # nothing and burn the iteration budget. Detect it deterministically
+        # and short-circuit to a mill-infra routing message (single deduped
+        # ticket per repo+toolchain, gap_id ci_fix_missing_dart_toolchain)
+        # pointing the operator to provision the toolchain; interim
+        # verification is delegated to real CI via fetch_ci_logs.
+        toolchain_outcome = self._handle_missing_toolchain(ticket, ctx, repo_dir)
+        if toolchain_outcome is not None:
+            return toolchain_outcome
 
         # --- Conflicting-PR backstop (before LLM agent) ---
         # A PR that conflicts with its target gets ZERO check runs from the
@@ -1067,6 +1105,149 @@ class CIFixStage(Stage):
             "remediated.",
         )
 
+    def _handle_missing_toolchain(
+        self,
+        ticket: Ticket,
+        ctx: StageContext,
+        repo_dir: str,
+    ) -> Outcome | None:
+        """Deterministic short-circuit when the repo needs a toolchain the
+        ci-fix sandbox lacks (e.g. dart/flutter for a Flutter repo).
+
+        The ci-fix agent's ``run_command`` executes inside the network-isolated
+        implement sandbox, which provisions only Python tooling — it has no
+        way to reproduce or verify a Flutter failure locally.  Without this
+        gate the agent still runs its full fix loop and produces low-value
+        outcomes (no-diff 'spec-already-satisfied' reports, OUT_OF_SCOPE
+        verdicts resting on inference, ASK_USER blocks, or outright crashes)
+        that verify nothing and burn the iteration budget.
+
+        When the repo requires a binary the sandbox lacks, short-circuit
+        BEFORE dispatching the agent: file a single deduped mill-infra
+        routing ticket (one per repo+toolchain, deduped on the stable
+        ``ci_fix_missing_dart_toolchain`` gap id) pointing the operator to
+        provision the toolchain, and return ``Outcome(State.BLOCKED, ...)``
+        with a deterministic note.  Interim verification is delegated to real
+        CI via ``fetch_ci_logs(run_id=...)`` (which runs the real toolchain),
+        never a local dart/flutter call.
+
+        Returns ``None`` when the repo requires no absent toolchain, so the
+        normal agent path runs.
+        """
+        required = _required_toolchain_binaries(repo_dir)
+        if not required:
+            return None
+        missing = self._sandbox_missing_toolchain(ctx, Path(repo_dir), required)
+        if not missing:
+            return None
+        return self._toolchain_missing_outcome(ticket, ctx, missing)
+
+    def _sandbox_missing_toolchain(
+        self,
+        ctx: StageContext,
+        repo_dir: Path,
+        required: list[str],
+    ) -> list[str]:
+        """Probe the ci-fix sandbox for *required* binaries; return the absent ones.
+
+        Runs a cheap ``command -v`` probe (no project install) inside the same
+        sandbox image the ci-fix agent's ``run_command`` uses, so the check is
+        exactly what the agent would experience.  If the probe itself fails
+        (sandbox infrastructure down), return ``[]`` so the gate falls through
+        to the normal agent path rather than inventing a toolchain gap.
+        """
+        s = ctx.settings
+        image = ctx.repo_config.sandbox_image if ctx.repo_config else None
+        probe = " ".join(
+            f'command -v {t} >/dev/null 2>&1 || echo "MISSING:{t}"' for t in required
+        )
+        try:
+            _code, output = sandbox.run(
+                probe,
+                repo_dir=repo_dir,
+                settings=s,
+                install_project=False,
+                sandbox_image=image,
+            )
+        except Exception:
+            log.warning(
+                "ci_fix: sandbox toolchain probe failed — falling through to the "
+                "agent path instead of asserting a toolchain gap",
+                exc_info=True,
+            )
+            return []
+        return [t for t in required if f"MISSING:{t}" in output]
+
+    def _toolchain_missing_outcome(
+        self,
+        ticket: Ticket,
+        ctx: StageContext,
+        missing: list[str],
+    ) -> Outcome:
+        """File the deduped mill-infra routing ticket and return the BLOCKED outcome.
+
+        One mill-infra routing ticket per repo+toolchain: the report_issue
+        dedup guard (exact-title match against non-terminal tickets) makes the
+        filing idempotent across the many PR tickets that share the same
+        repo-level toolchain gap, so this never spams.
+        """
+        gap_id = _MISSING_TOOLCHAIN_GAP_ID
+        tools = ", ".join(f"`{t}`" for t in missing)
+        repo_label = (
+            ctx.repo_config.board_id
+            if ctx.repo_config and ctx.repo_config.board_id
+            else ticket.id
+        )
+        title = f"ci_fix: {gap_id} — ci-fix sandbox lacks {tools} (repo {repo_label})"
+        body = (
+            f"## Mill-infra gap: {gap_id}\n\n"
+            f"The ci-fix/implement sandbox for repo `{repo_label}` is "
+            "network-isolated and provisions only Python tooling; it lacks the "
+            f"toolchain binary/bins {tools} that this Flutter/Dart repo needs "
+            "to reproduce or verify its failing CI check.\n\n"
+            "**Operator action:** provision the matching toolchain in the "
+            "ci-fix sandbox image, matching the CI version (e.g. Flutter "
+            "3.47.2).\n\n"
+            "**Interim behaviour:** the ci_fix stage short-circuits to this "
+            "routing message instead of entering the futile fix loop (no "
+            "no-diff 'already-satisfied' reports, no OUT_OF_SCOPE verdicts on "
+            "inference, no ASK_USER blocks, no crashes). Verification is "
+            "delegated to real CI via `fetch_ci_logs(run_id=...)` — which "
+            "runs the real toolchain — never a local dart/flutter invocation.\n"
+        )
+        try:
+            board_id = ctx.repo_config.board_id if ctx.repo_config else ""
+            report_issue = make_report_issue_tool(
+                ctx.settings, agent_name="ci_fix", board_id=board_id
+            )
+            report_issue(title, body, category="missing-tool")
+        except Exception:
+            log.warning(
+                "%s: failed to file mill-infra toolchain-gap routing ticket",
+                ticket.id,
+                exc_info=True,
+            )
+        log.info(
+            "%s: missing language toolchain (%s) in ci-fix sandbox — "
+            "short-circuiting to mill-infra routing (gap %s)",
+            ticket.id,
+            tools,
+            gap_id,
+        )
+        return Outcome(
+            State.BLOCKED,
+            f"CI failure needs a toolchain this ci-fix sandbox lacks. "
+            f"Gap `{gap_id}`: the repo requires {tools}, but the sandbox has "
+            "no such binary — the fix cannot be reproduced or verified "
+            "locally. Skipped the automated fix loop (deterministic "
+            "short-circuit; no no-diff/OUT_OF_SCOPE/ASK_USER verdict). A "
+            f"mill-infra routing ticket was filed for repo `{repo_label}`. "
+            "Operator: provision the toolchain (matching the CI version, e.g. "
+            "Flutter 3.47.2) in the ci-fix sandbox image. Interim verification "
+            "is delegated to real CI via `fetch_ci_logs(run_id=...)`. Resume "
+            "once the toolchain is provisioned.",
+        )
+
     def _check_total_attempt_cap(
         self,
         ticket: Ticket,
@@ -1287,6 +1468,19 @@ class CIFixStage(Stage):
                 repo_dir,
                 failing,
             )
+
+        if result is not None and result.status == "TOOLCHAIN_MISSING":
+            # The agent could not reproduce/verify the failure because the
+            # repo's language toolchain is absent from the sandbox. Route to
+            # the same deterministic mill-infra short-circuit as the stage
+            # gate — never an OUT_OF_SCOPE dependency spawn, an ASK_USER block,
+            # or a no-diff 'already-satisfied' report.
+            missing = (
+                [result.toolchain]
+                if result.toolchain
+                else _required_toolchain_binaries(repo_dir) or ["toolchain"]
+            )
+            return self._toolchain_missing_outcome(ticket, ctx, missing)
 
         # FAILED, or None on crash — the agent could not turn CI green within
         # its iteration budget (or hit an unrecoverable error). Block so a

@@ -247,6 +247,41 @@ system_prompt: |
   block (or set it once at the workflow's top level so all jobs inherit it).
   Then report DONE after pushing — the orchestrator will re-check CI.
 
+  ## TOOLCHAIN_MISSING — the repo needs a language toolchain the sandbox lacks
+
+  Your ``run_command`` executes in a network-isolated sandbox that provisions
+  only Python tooling. When the failing check needs a language toolchain the
+  sandbox does not have (a Flutter/Dart repo needs ``dart``/``flutter``; other
+  runtimes need their binary), you **cannot reproduce or verify the failure
+  locally** — no local test run can confirm a fix, so a no-diff
+  'already-satisfied' report, an OUT_OF_SCOPE verdict resting on inference,
+  an ASK_USER block, or a crash would all burn the iteration budget without
+  verifying anything.
+
+  At the very start, before touching any code, probe the sandbox for the
+  repo's required toolchain:
+
+      command -v flutter 2>/dev/null || echo "MISSING:flutter"
+      command -v dart    2>/dev/null || echo "MISSING:dart"
+
+  (Substitute the repo's runtime binary for non-Flutter repos.)  If the toolchain
+  is absent:
+
+  - **Prefer reproducing and verifying from CI itself** via
+    ``fetch_ci_logs(run_id=...)`` — the CI runner has the real toolchain — over
+    any local ``dart``/``flutter`` invocation.
+  - If you cannot proceed or verify at all because the toolchain is missing,
+    set ``status: TOOLCHAIN_MISSING`` with ``toolchain`` naming the absent
+    binary (e.g. ``"flutter"``) and ``gap_id: ci_fix_missing_dart_toolchain``,
+    and explain in ``summary`` that the gap is a mill-infra issue (the sandbox
+    image must be provisioned with the toolchain), not a code fix.
+  - Do **NOT** report DONE/FAILED, OUT_OF_SCOPE, or a no-diff
+    'spec-already-satisfied' outcome purely because the toolchain is missing.
+    The stage routes TOOLCHAIN_MISSING to a deterministic mill-infra routing
+    ticket (one per repo+toolchain) pointing the operator to provision the
+    toolchain; it never files an OUT_OF_SCOPE dependency ticket or blocks via
+    ASK_USER for a missing toolchain.
+
   ## OUT_OF_SCOPE — failures that are not this ticket's to fix
 
   A CI failure is **out of scope for this ticket** when fixing it would
