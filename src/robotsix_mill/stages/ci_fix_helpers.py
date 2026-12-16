@@ -7,6 +7,7 @@ import hashlib
 import logging
 import re
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -1109,6 +1110,151 @@ def _check_upstream_ci_breakage(
         f"The target branch CI is broken — this PR's changes are not the cause. "
         f"This ticket resumes automatically once `{target}` is green again "
         f"(upstream_ci_recovery pass); resume it by hand to retry sooner."
+    )
+
+
+# Tokens that identify a check name as a repo-level code/test gate.  A PR
+# whose diff provably cannot influence such a gate (it changes only non-code
+# paths) is treated as pre-existing debt owned by the repo-level fix chain
+# instead of being parked behind a per-ticket ``ci_fix_dependency`` fix.
+_CODE_GATE_TOKENS = (
+    "test",
+    "type",
+    "mypy",
+    "pyright",
+    "ruff",
+    "lint",
+    "dependency",
+    "deps",
+    "deptry",
+    "coverage",
+)
+# File-type linter / docs / prose / link checker tokens: when a failing check
+# name carries one of these, the diff may be the check's own subject (a docs
+# or YAML linter), so the predicate must NOT treat it as a code gate.
+_FILE_TYPE_LINTER_TOKENS = (
+    "markdown",
+    "md",
+    "prose",
+    "vale",
+    "style",
+    "yaml",
+    "toml",
+    "json",
+    "spell",
+    "codespell",
+    "link",
+    "lychee",
+    "docs",
+)
+# Non-code path basenames/extensions that can never influence a code/test
+# gate.  Anything not matching (``src/**``, ``tests/**``, ``pyproject.toml``,
+# ``uv.lock``, ``.github/**``, ``.pre-commit-config.yaml``, ``config/**``,
+# mixed diffs) fails the allowlist and keeps today's spawn/park behavior.
+_NON_CODE_BASENAMES = frozenset(
+    {
+        "Makefile",
+        "makefile",
+        "GNUmakefile",
+        "README",
+        "LICENSE",
+        "SECURITY",
+        "AGENT",
+        "CONTRIBUTING",
+        "CHANGELOG",
+        "CODE_OF_CONDUCT",
+        "CODEOWNERS",
+    }
+)
+_NON_CODE_SUFFIXES = (".mk", ".md", ".markdown", ".rst")
+_NON_CODE_PREFIXES = (".robotsix-mill/", "docs/")
+
+
+def diff_unrelated_to_checks(
+    changed_paths: Iterable[str], failing: list[dict[str, Any]]
+) -> bool:
+    """Whether *changed_paths* provably cannot influence the *failing* checks.
+
+    Pure and conservative (no I/O, no LLM): returns ``True`` only when every
+    non-empty failing check name is a repo-level code/test gate AND every
+    changed path matches the non-code allowlist — i.e. the PR's one-file,
+    non-code diff (a Makefile edit, a periodic-agent prompt YAML, a doc, a
+    README) cannot influence the shared ``python-ci`` ``Tests`` /
+    ``Dependency audit (SARIF)`` red that is failing on ``main``.
+
+    Anything ambiguous falls back to ``False`` (keep today's spawn/park) — a
+    false positive is the dangerous direction because it would silently
+    detach a genuinely related diff from its fix chain.
+    """
+    paths = [p.strip() for p in (changed_paths or []) if p and p.strip()]
+    names = {str(ch.get("name", "")).strip() for ch in (failing or [])}
+    names = {n for n in names if n}
+    if not paths or not names:
+        return False
+
+    # Repo-level code/test gate check: every failing check must be a code
+    # gate (contains a code token) and not a file-type linter / docs / prose
+    # check (which the diff itself may be the subject of).
+    for name in names:
+        low = name.lower()
+        if not any(token in low for token in _CODE_GATE_TOKENS):
+            return False
+        if any(token in low for token in _FILE_TYPE_LINTER_TOKENS):
+            return False
+
+    # Non-code allowlist: every changed path must match at least one rule.
+    for path in paths:
+        basename = path.rsplit("/", 1)[-1]
+        if (
+            basename in _NON_CODE_BASENAMES
+            or basename.startswith(
+                (
+                    "README",
+                    "LICENSE",
+                    "SECURITY",
+                    "AGENT",
+                    "CONTRIBUTING",
+                    "CHANGELOG",
+                    "CODE_OF_CONDUCT",
+                    "CODEOWNERS",
+                )
+            )
+            or path.endswith(_NON_CODE_SUFFIXES)
+            or path.startswith(_NON_CODE_PREFIXES)
+        ):
+            continue
+        return False
+
+    return True
+
+
+def unrelated_diff_park_note(
+    changed_paths: Iterable[str], failing: list[dict[str, Any]]
+) -> str:
+    """One-line park note for a diff unrelated to the failing code/test gates.
+
+    Begins with :data:`UPSTREAM_CI_BLOCK_MARKER` so the
+    ``upstream_ci_recovery_runner`` (which keys on that literal) auto-resumes
+    the parked ticket once the target branch is green again.  Names the
+    failing check(s) and the non-code path(s) so the decision is surfaced for
+    manual review rather than being a silent block.
+    """
+    names = ", ".join(
+        sorted(
+            {
+                str(ch.get("name", "")).strip()
+                for ch in (failing or [])
+                if ch.get("name")
+            }
+        )
+    )
+    paths = ", ".join(sorted(p for p in (changed_paths or []) if p and p.strip()))
+    return (
+        f"{UPSTREAM_CI_BLOCK_MARKER}: the failing check(s) ({names}) are "
+        "repo-level code/test gates this ticket's diff cannot influence — "
+        f"it changes only non-code path(s) ({paths}). Treated as pre-existing "
+        "debt owned by the repo-level fix chain; auto-resumes "
+        "(upstream_ci_recovery) when the target branch is green again."
     )
 
 

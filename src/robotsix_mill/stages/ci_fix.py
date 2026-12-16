@@ -97,9 +97,11 @@ from .ci_fix_helpers import (
     build_concrete_remediation,
     build_failing_run_evidence,
     confirm_failure_on_target,
+    diff_unrelated_to_checks,
     extract_advisory_ids,
     is_environment_drift_attribution,
     target_head_green,
+    unrelated_diff_park_note,
 )
 from .ci_infra_block import (
     INFRA_ACCOUNT_BLOCKED,
@@ -738,7 +740,14 @@ class CIFixStage(Stage):
         # changed check/annotation yields a new key, so a genuinely new
         # in-diff failure always reaches the agent.
         repeat_oos = self._suppress_repeat_oos(
-            ticket, ctx, failing, failing_summary, repo_dir, branch, head_sha
+            ticket,
+            ctx,
+            failing,
+            failing_summary,
+            repo_dir,
+            branch,
+            head_sha,
+            changed_paths,
         )
         if repeat_oos is not None:
             return repeat_oos
@@ -1557,6 +1566,7 @@ class CIFixStage(Stage):
                 head_sha,
                 repo_dir,
                 failing,
+                changed_paths,
             )
 
         if result is not None and result.status == "TOOLCHAIN_MISSING":
@@ -2516,6 +2526,7 @@ class CIFixStage(Stage):
         repo_dir: str,
         branch: str,
         head_sha: str = "",
+        changed_paths: set[str] | frozenset[str] = frozenset(),
     ) -> Outcome | None:
         """Re-route a previously-diagnosed OUT_OF_SCOPE failure without a
         fresh LLM turn.
@@ -2560,6 +2571,7 @@ class CIFixStage(Stage):
             head_sha,
             repo_dir,
             failing,
+            changed_paths,
         )
 
     def _retry_transient_ci_failure(
@@ -2658,6 +2670,7 @@ class CIFixStage(Stage):
         out_of_scope_alerts: list[dict[str, Any]],
         repo_dir: str = "",
         failing: list[dict[str, Any]] | None = None,
+        changed_paths: set[str] | frozenset[str] = frozenset(),
     ) -> Outcome:
         """Spawn or reuse a dependency-fix ticket for the out-of-scope failure.
 
@@ -2860,6 +2873,32 @@ class CIFixStage(Stage):
         if green_outcome is not None:
             return green_outcome
 
+        # --- Relation guard (green already won above) ---
+        # When the failing check(s) are repo-level code/test gates that this
+        # PR's non-code diff provably cannot influence (a Makefile / prompt-YAML /
+        # doc edit against a shared `python-ci` Tests / Dependency-audit red on
+        # main), do NOT spawn+park behind a `ci_fix_dependency` fix ticket — that
+        # would hold an ordinary, unrelated ticket hostage behind a stale-blocked
+        # ci_fix out-of-scope ticket that never reaches DONE.  Instead record a
+        # UPSTREAM_CI_BLOCK_MARKER note and return BLOCKED so the existing
+        # `upstream_ci_recovery_runner` auto-resumes this ticket when the target
+        # branch goes green.  Pure early-return: no spawn, no dependency ticket,
+        # no set_depends_on/set_unblocks for the unrelated case.  A `source=ci`
+        # ticket exists to fix the very breakage, so it is exempt (it must never
+        # be turned away from its own job).  Anything ambiguous (a related diff
+        # or a non-code-gate failing check) falls through to today's spawn+park.
+        if str(ticket.source) != "ci" and diff_unrelated_to_checks(
+            changed_paths or [], failing or []
+        ):
+            note = unrelated_diff_park_note(changed_paths or [], failing or [])
+            try:
+                ctx.service.add_history_note(ticket.id, note)
+            except Exception:
+                log.warning(
+                    "%s: failed to record ci-fix relation-guard note", ticket.id
+                )
+            return Outcome(State.BLOCKED, note)
+
         outcome = dependency_fix.spawn_dependency_fix(
             ticket,
             ctx,
@@ -2968,6 +3007,7 @@ class CIFixStage(Stage):
         head_sha: str = "",
         repo_dir: str = "",
         failing: list[dict[str, Any]] | None = None,
+        changed_paths: set[str] | frozenset[str] = frozenset(),
     ) -> Outcome:
         """Route an out-of-scope CI failure to a dedicated fix ticket.
 
@@ -3035,6 +3075,7 @@ class CIFixStage(Stage):
             out_of_scope_alerts,
             repo_dir,
             failing,
+            changed_paths,
         )
 
     def _verify_env_drift_on_target(
