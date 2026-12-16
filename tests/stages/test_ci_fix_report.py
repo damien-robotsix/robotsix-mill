@@ -77,6 +77,16 @@ def test_github_side_failure_is_not_filed(settings):
     assert TicketService(settings, board_id="invest").list() == []
 
 
+def test_bare_placeholder_is_not_filed(settings):
+    """A ci_fix report with an empty body and no evidence is rejected at
+    creation (Guard 1) instead of falling through to the generic path and
+    filing a header-only ticket."""
+    out = _tool(settings)("ci_fix: CI failure details", "", "other")
+    assert out.startswith("report_issue: not filed")
+    assert "re-fetch the failing run" in out
+    assert TicketService(settings, board_id="invest").list() == []
+
+
 def test_non_ci_report_falls_through_to_generic_path(settings):
     out = _tool(settings)("sandbox lacks node", "details", "missing-tool")
     assert out.startswith("report_issue: filed draft ")

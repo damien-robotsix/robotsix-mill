@@ -236,7 +236,6 @@ def handle_ci_fix_report(
                 "output); re-fetch the failing run and refile with its details"
             )
         return None
-        return None
     route = route_ci_report(report, f"{title}\n{body}\n{evidence}")
     if route == ROUTE_INFRA:
         return (

@@ -9,6 +9,8 @@ must NOT be filtered by length heuristics.
 
 from __future__ import annotations
 
+import re
+
 # Lower-case substrings that mark a report as a non-actionable
 # "everything is fine" no-op rather than a real improvement/issue.
 NOOP_MARKERS: tuple[str, ...] = (
@@ -131,6 +133,20 @@ PLACEHOLDER_BODY_PHRASES: tuple[str, ...] = (
 )
 
 
+# A body that consists of ONLY the ``report_issue`` provenance header —
+# ``**Reported by the `<agent>` agent** (category: <cat>)`` — carries no
+# actionable detail.  The ci_fix source stage stamps this header onto a
+# ticket whose body was empty (report_issue ``_build_body``), so a bare
+# placeholder would otherwise sail through the placeholder detector (it is
+# ~50 chars of real words) and reach the refine agent.  Matched against the
+# WHOLE body so a header followed by real content (the normal case, e.g.
+# the ghwf 63f9 narrative) is never flagged.
+_REPORT_HEADER_ONLY_RE = re.compile(
+    r"^\s*\*\*Reported by (?:the `[^`]+` agent|an agent)\*\*\s*"
+    r"\(category:\s*[^)]*\)\s*$"
+)
+
+
 def degenerate_body_reason(text: str | None) -> str | None:
     """Return a human-readable reason *text* is degenerate, or ``None``.
 
@@ -140,16 +156,17 @@ def degenerate_body_reason(text: str | None) -> str | None:
     refiner returned as a placeholder pointer).
 
     Returns a short sentence (no trailing period) like ``"body is empty"``,
-    ``"body is only punctuation"``, or ``"body matches placeholder phrase
-    'tbd'"``.  Returns ``None`` when the body passes all checks.
+    ``"body is only punctuation"``, ``"body matches placeholder phrase
+    'tbd'"``, or ``"body is only the report provenance header"``.  Returns
+    ``None`` when the body passes all checks.
     """
-    import re
-
     stripped = (text or "").strip()
     if not stripped:
         return "body is empty"
     if len(stripped) > 120:
         return None
+    if _REPORT_HEADER_ONLY_RE.match(stripped):
+        return "body is only the report provenance header"
     norm = " ".join(re.sub(r"[^a-z0-9 ]+", " ", stripped.lower()).split())
     if not norm:
         return "body is only punctuation"

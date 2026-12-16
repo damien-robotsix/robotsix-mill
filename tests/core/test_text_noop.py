@@ -163,6 +163,50 @@ def test_degenerate_short_normalized_matches():
     assert "placeholder phrase" in reason
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "**Reported by the `ci_fix` agent** (category: other)",
+        "**Reported by the `implement` agent** (category: workflow-improvement)",
+        "**Reported by an agent** (category: error)",
+        "**Reported by the `ci_fix` agent** (category: missing-input)\n",
+        "  **Reported by the `ci_fix` agent** (category: other)  ",
+    ],
+)
+def test_degenerate_header_only_body(text):
+    """A body that is ONLY the report_issue provenance header is degenerate.
+
+    Root cause 2 of the bare-placeholder ticket: refine's placeholder
+    detector must give a deterministic off-ramp to a draft whose body is
+    just ``**Reported by the `ci_fix` agent** (category: other)`` — it is
+    ~50 chars of real words, so the length/punctuation heuristics alone
+    never catch it.
+    """
+    assert is_degenerate_body(text)
+    assert degenerate_body_reason(text) == "body is only the report provenance header"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "**Reported by the `ci_fix` agent** (category: other)\n\n"
+        "Run 18012345678 failed in the docs build.",
+        "**Reported by an agent** (category: error)\n\n"
+        "Commit 651eb1c broke the npm audit gate.",
+        "**Reported by the `implement` agent** (category: workflow-improvement)\n\n"
+        "Add a retry input so transient registry failures are retried.",
+    ],
+)
+def test_non_degenerate_header_with_content(text):
+    """A provenance header followed by real content is NOT degenerate.
+
+    The common case: report_issue stamps the header onto a real report.
+    Only a body that is the header AND nothing else should be a no-op.
+    """
+    assert not is_degenerate_body(text)
+    assert degenerate_body_reason(text) is None
+
+
 def test_every_placeholder_phrase_is_tested():
     """Smoke-test: every PLACEHOLDER_BODY_PHRASES entry is caught."""
     for phrase in PLACEHOLDER_BODY_PHRASES:
