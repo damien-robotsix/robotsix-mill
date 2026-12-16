@@ -770,3 +770,84 @@ def test_decision_plain_draft_still_fast_paths(ctx_factory):
 
     assert outcome is not None
     assert "mechanical draft fast-path" in (outcome.note or "")
+
+
+# ===========================================================================
+# handle_triage_decision — shared-helper-migration / API-hostability gate
+# ===========================================================================
+
+
+def test_shared_helper_migration_gate_blocks_scaffolding_disappears_claim():
+    """A draft migrating the consumer's hand-rolled scaffolding to a
+    shared helper with the canonical 'so the per-repo scaffolding
+    disappears' claim blocks the fast-path (live robotsix-browser
+    7f47)."""
+    sv = _spec_validation()
+    incident = (
+        "migrate robotsix-browser to consume robotsix_http.testing "
+        "create_test_client / create_async_test_client helpers so the "
+        "per-repo scaffolding disappears"
+    )
+    assert sv._shared_helper_migration_gate_blocks(incident) is not None
+
+
+def test_shared_helper_migration_gate_blocks_named_shared_helper_api():
+    """A draft adopting a named fleet shared-helper API (a dotted
+    robotsix_* reference) blocks the fast-path — the fast-path never
+    resolves the helper's published signature, so it cannot confirm the
+    helper hosts the consumer's app."""
+    sv = _spec_validation()
+    incident = (
+        "adopt robotsix_http.testing.create_test_client for the API "
+        "tests and drop the local TestClient fixture"
+    )
+    assert sv._shared_helper_migration_gate_blocks(incident) is not None
+
+
+def test_shared_helper_migration_gate_does_not_block_plain_draft():
+    """A mechanical draft that does not migrate scaffolding to a named
+    shared helper is not blocked by the gate."""
+    sv = _spec_validation()
+    plain = "Bump the timeout to 30s in src/robotsix_mill/config/settings.py"
+    assert sv._shared_helper_migration_gate_blocks(plain) is None
+    # A bare "use pydantic.BaseModel" is not a shared-helper migration.
+    assert (
+        sv._shared_helper_migration_gate_blocks(
+            "Use pydantic.BaseModel for the settings model"
+        )
+        is None
+    )
+
+
+def test_decision_shared_helper_migration_falls_through_to_refine(ctx_factory):
+    """A draft that migrates the consumer's scaffolding to a named shared
+    helper API is NOT auto-approved by the mechanical fast-path — it
+    falls through to the full refine agent (None), even for a
+    deterministic source, so the shared helper's signature can be
+    verified to host the consumer's app."""
+    ctx = ctx_factory()
+    draft = (
+        "migrate robotsix-browser to consume robotsix_http.testing "
+        "create_test_client / create_async_test_client helpers so the "
+        "per-repo scaffolding disappears"
+    )
+    t = _ticket(
+        ctx,
+        "migrate robotsix-browser to consume shared robotsix_http helpers",
+        draft,
+        source=SourceKind.AUDIT,
+    )
+    ws = ctx.service.workspace(t)
+
+    assert (
+        _triage.handle_triage_decision(
+            ctx,
+            t,
+            draft,
+            None,
+            ws,
+            ctx.settings,
+            _triage_result("REFINE", "migrate to shared helper"),
+        )
+        is None
+    )

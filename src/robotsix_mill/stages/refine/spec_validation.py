@@ -394,3 +394,86 @@ def _pinned_dep_gate_blocks(text: str) -> str | None:
     before the spec can stand.
     """
     return _pinned_dep_class_marker(text)
+
+
+# ---------------------------------------------------------------------------
+# shared-helper-migration / API-hostability gate
+# ---------------------------------------------------------------------------
+#
+# A draft that proposes migrating the consumer's hand-rolled scaffolding
+# to a NAMED shared-helper API ("so the per-repo scaffolding disappears",
+# "migrate <repo> to consume robotsix_http.testing.create_test_client")
+# cannot be APPROVEd from the fast-path's shallow reading: the fast-path
+# never resolves the shared helper's published signature, so it cannot
+# confirm the helper actually accepts the consumer's construction (an
+# existing `app` / `create_app`, `dependency_overrides` injection, etc.).
+# Live robotsix-browser (2026-12): a migration draft naming
+# `robotsix_http.testing.create_test_client` was auto-approved as a
+# mechanical swap, but that helper builds a GENERIC bootstrap app
+# (`create_test_app()`) and accepts no `app` argument — every test that
+# constructs the real app (`from fastapi.testclient import TestClient`;
+# `app.dependency_overrides[...] = ...; with TestClient(app)`) would
+# point at a different app with none of the browser routes.  The
+# implement pass hit ASK_USER and the ticket escalated to BLOCKED after
+# 3 days.  Fall through to the full refine agent, whose prompt rule
+# (agent_definitions/refine.yaml) resolves the shared helper's signature
+# and confirms it can host the consumer's app before APPROVE can stand.
+
+# Class markers: the draft migrates the consumer's scaffolding to a
+# named shared-helper API.  Small, extensible list — no NLP
+# generalisation (same convention as the other detectors).
+_SHARED_HELPER_MIGRATION_CLASS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Canonical "so the per-repo scaffolding disappears" claim.
+    re.compile(r"\bper-repo scaffolding disappears\b", re.IGNORECASE),
+    re.compile(r"\bscaffolding\s+disappears\b", re.IGNORECASE),
+    # "migrate <consumer> to <consume|use|adopt|swap in> ... helper".
+    re.compile(
+        r"\bmigrat\w*\s+[^\n]{0,120}\b"
+        r"(?:consume|use|adopt|swap(?: in)?|build on)\b"
+        r"[^\n]{0,80}\b(?:helper|helpers|testing|scaffolding)\b",
+        re.IGNORECASE,
+    ),
+    # Adopt/consume a named fleet shared-helper API (dotted reference,
+    # e.g. `robotsix_http.testing.create_test_client`).
+    re.compile(
+        r"\b(?:consume|use|adopt)\s+robotsix[-_]\w+(?:-\w+)*"
+        r"\.\w+(?:\.\w+)*\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def _shared_helper_migration_class_marker(text: str) -> str | None:
+    """Return the matched substring of the first shared-helper-migration
+    class pattern in *text*, or ``None``.
+
+    Pure function — used by the refine fast-path gate to decide whether
+    a draft migrates the consumer's scaffolding to a named shared-helper
+    API whose signature the fast-path cannot verify.
+    """
+    for pattern in _SHARED_HELPER_MIGRATION_CLASS_PATTERNS:
+        m = pattern.search(text or "")
+        if m is not None:
+            return m.group(0)
+    return None
+
+
+def _shared_helper_migration_gate_blocks(text: str) -> str | None:
+    """Return the matched marker when the refine fast-path must NOT
+    auto-approve *text*, else ``None``.
+
+    Blocks a draft that proposes migrating the consumer's hand-rolled
+    scaffolding to a named shared-helper API ("so the per-repo
+    scaffolding disappears", "migrate <repo> to consume <sharedlib>.<mod>
+    .<helper>").  The fast-path cannot verify that the shared helper's
+    published signature hosts the consumer's app (an existing `app` /
+    `create_app`, or `dependency_overrides` injection) — live
+    robotsix-browser 2026-12: `robotsix_http.testing.create_test_client`
+    builds a generic bootstrap app and accepts no `app`, so every test
+    that constructs the real app would point at a different app and
+    fail; auto-approval escalated to a 3-day-BLOCKED implement ASK_USER.
+    Falls through to the full refine agent, whose prompt rule resolves
+    the shared helper's signature and confirms API hostability before
+    APPROVE can stand.
+    """
+    return _shared_helper_migration_class_marker(text)
