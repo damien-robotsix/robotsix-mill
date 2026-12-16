@@ -240,8 +240,6 @@ PLACEHOLDER_TITLE_TOKENS: frozenset[str] = frozenset(
 
 def _normalize_title_words(title: str | None) -> str:
     """Lower-case *title*, strip non-alphanumerics to spaces, collapse."""
-    import re
-
     return " ".join(re.sub(r"[^a-z0-9 ]+", " ", (title or "").lower()).split())
 
 

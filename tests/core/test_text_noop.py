@@ -189,12 +189,18 @@ def test_degenerate_header_only_body(text):
 @pytest.mark.parametrize(
     "text",
     [
-        "**Reported by the `ci_fix` agent** (category: other)\n\n"
-        "Run 18012345678 failed in the docs build.",
-        "**Reported by an agent** (category: error)\n\n"
-        "Commit 651eb1c broke the npm audit gate.",
-        "**Reported by the `implement` agent** (category: workflow-improvement)\n\n"
-        "Add a retry input so transient registry failures are retried.",
+        (
+            "**Reported by the `ci_fix` agent** (category: other)\n\n"
+            "Run 18012345678 failed in the docs build."
+        ),
+        (
+            "**Reported by an agent** (category: error)\n\n"
+            "Commit 651eb1c broke the npm audit gate."
+        ),
+        (
+            "**Reported by the `implement` agent** (category: workflow-improvement)\n\n"
+            "Add a retry input so transient registry failures are retried."
+        ),
     ],
 )
 def test_non_degenerate_header_with_content(text):
