@@ -229,6 +229,12 @@ def handle_ci_fix_report(
     repo = board_id or "default"
     report = parse_ci_report(repo, title, body, evidence)
     if report is None:
+        if not (body or "").strip() and not (evidence or "").strip():
+            return (
+                "report_issue: not filed — bare ci_fix placeholder "
+                "(no failing workflow/job, commit SHA, run URL, or error "
+                "output); re-fetch the failing run and refile with its details"
+            )
         return None
     route = route_ci_report(report, f"{title}\n{body}\n{evidence}")
     if route == ROUTE_INFRA:
