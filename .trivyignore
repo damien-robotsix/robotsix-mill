@@ -15,23 +15,22 @@
 # (update DOCKER_CLI_VERSION and its SHA256 pins on the same change).
 CVE-2026-97054  # expires: 2026-12-19
 
-# CVE-2026-97044 / 97047 / 97048 / 97049 / 97053 — client-side net/http & mime
-# vulnerabilities in the client-only CLI binaries shipped in this image:
-#   - CVE-2026-97044 (IDNA/Unicode hostname size limit) in golang.org/x/net
-#     v0.63.0 (gh) and Go stdlib (actionlint, docker).
-#   - CVE-2026-97047 (HTTP/1 trailer flooding from a malicious backend) in
-#     golang.org/x/net v0.63.0 (gh) and Go stdlib (actionlint, docker).
-#   - CVE-2026-97048 / 97049 (crafted Content-Type / Content-Disposition
-#     MIME parsing) and CVE-2026-97053 (HTTPS proxy content observation) in
-#     Go stdlib (actionlint v1.27.4, docker v1.26.10).
-# All of these are reachable only in a client role against an HTTP backend.
-# gh/docker talk exclusively to trusted endpoints (github.com, the Docker
-# registry/daemon) inside CI, and actionlint performs no network I/O, so no
-# untrusted server input reaches the vulnerable paths. The patched toolchains
-# (Go stdlib >= 1.27.5 / golang.org/x/net >= 0.64.0) are not yet available in
-# the pinned build images or released gh binary. Drop these once the
-# toolchains/CLI releases are bumped (golang:1.27.5 base and gh with
-# x/net >= 0.64.0).
+# CVE-2026-97044 / 97047 / 97048 / 97049 / 97053 — Go stdlib net/http and
+# golang.org/x/net vulnerabilities (Unicode hostname conversion limits,
+# oversized trailer handling, crafted Content-Type/Content-Disposition header
+# parsing, HTTPS proxy content disclosure), reported by Trivy's [gobinary]
+# scanner against the client-only Go binaries installed in both images:
+#   usr/bin/gh               (golang.org/x/net v0.63.0)
+#   usr/local/bin/actionlint (Go stdlib v1.27.4)
+#   usr/local/bin/docker     (Go stdlib v1.26.10, mill image only)
+# All three are HTTP *server-side* or HTTPS-proxy paths; these images run no
+# dockerd, no HTTP server, and no proxied egress, so the vulnerable code paths
+# are unreachable in production. The fixes live in upstream Go/golang.org/x/net
+# releases compiled into newer gh/actionlint/docker binaries or newer Go
+# toolchains — none of which a pinned Dockerfile can adopt without a fresh
+# network-backed release resolution. Drop these entries when the pinned
+# gh/actionlint/docker binaries (or the Go toolchain that builds them) are
+# bumped to the fixed versions above.
 CVE-2026-97044  # expires: 2027-03-31
 CVE-2026-97047  # expires: 2027-03-31
 CVE-2026-97048  # expires: 2027-03-31
