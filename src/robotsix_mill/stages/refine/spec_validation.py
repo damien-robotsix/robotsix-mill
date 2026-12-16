@@ -436,7 +436,7 @@ _SHARED_HELPER_MIGRATION_CLASS_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Adopt/consume a named fleet shared-helper API (dotted reference,
     # e.g. `robotsix_http.testing.create_test_client`).
     re.compile(
-        r"\b(?:consume|use|adopt)\s+robotsix[-_]\w+(?:[-_]\w+)*"
+        r"\b(?:consume|use|adopt)\s+robotsix[-_]\w+(?:-\w+)*"
         r"\.\w+(?:\.\w+)*\b",
         re.IGNORECASE,
     ),
