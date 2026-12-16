@@ -53,6 +53,7 @@ from .helpers import (
 )
 from .scanner_disposition import ScannerDisposition, resolve_scanner_disposition
 from .spec_validation import (
+    _caller_migration_gate_blocks,
     _draft_has_complete_spec,
     _fast_path_scope_checks,
     _parity_gate_blocks,
@@ -1113,6 +1114,33 @@ def handle_triage_decision(
             ticket.id,
             pinned_dep_gate_block,
         )
+    # --- caller-only cross-repo migration / shared-lib-shipped premise gate ---
+    # A draft specced as a caller-only cross-repo migration on the premise
+    # "the shared lib already exists and is already a dependency" (meta /
+    # survey gap tickets "consume shared <lib>" / "caller migration only")
+    # cannot be APPROVEd from the fast-path's shallow reading: a closed
+    # extraction ticket does NOT guarantee the referenced symbol ships at
+    # the rev the caller actually pins, and the fast-path neither resolves
+    # that rev nor greps the tree for the symbol.  Live robotsix-file-hub
+    # (2026-12-13): meta ticket bb0f claimed "caller migration only - the
+    # shared lib already exists" citing closed extraction 3d5d while the
+    # tree pinned robotsix-http at a77b6b11 and `robotsix_http.testing` /
+    # `create_async_test_client` shipped NOWHERE in source or uv.lock —
+    # auto-approved as a "routine single-repo refactor", then BLOCKED in
+    # implement (7-ticket cascade).  Fall through to the full refine
+    # agent, whose prompt rule (agent_definitions/refine.yaml) resolves
+    # the pinned rev, greps for the symbol, and if absent gates the spec
+    # on a caller pin-bump to a rev shipping it or routes the missing
+    # symbol to the owning lib as a prerequisite.
+    caller_migration_block = _caller_migration_gate_blocks(f"{ticket.title}\n\n{draft}")
+    if caller_migration_block:
+        log.info(
+            "%s: caller-only migration/shared-lib-shipped premise gate — "
+            "matched %r; falling through to the full refine agent for "
+            "symbol-shipped verification",
+            ticket.id,
+            caller_migration_block,
+        )
     if (
         draft.strip()
         and (
@@ -1122,6 +1150,7 @@ def handle_triage_decision(
         and not sync_check_block
         and not parity_gate_block
         and not pinned_dep_gate_block
+        and not caller_migration_block
     ):
         # --- fast-path pre-checks: emptiness + scope ---
         scope_checks = _fast_path_scope_checks(draft)

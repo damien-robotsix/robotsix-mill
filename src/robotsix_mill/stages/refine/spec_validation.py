@@ -394,3 +394,90 @@ def _pinned_dep_gate_blocks(text: str) -> str | None:
     before the spec can stand.
     """
     return _pinned_dep_class_marker(text)
+
+
+# ---------------------------------------------------------------------------
+# caller-only cross-repo migration / shared-lib-shipped premise gate
+# ---------------------------------------------------------------------------
+#
+# A draft specced as a caller-only cross-repo migration on the premise
+# "the shared lib already exists and is already a dependency" (meta /
+# survey gap tickets of the form "consume shared <lib>" /
+# "migrate <repo> to consume <lib>" / "caller migration only") is only
+# implementable if the caller's PINNED dependency rev actually ships the
+# referenced shared symbol.  A closed extraction ticket does NOT
+# guarantee that: the lib may have been extracted on main but never
+# released to the rev the caller pins in [tool.uv.sources] /
+# override-dependencies.  Live chain (robotsix-file-hub, 2026-12-13):
+# meta ticket bb0f claimed "Caller migration only - the shared lib
+# already exists" citing closed extraction 3d5d, but the tree pinned
+# robotsix-http at a77b6b11 (v0.8.3) and `robotsix_http.testing` /
+# `create_async_test_client` shipped NOWHERE in source or uv.lock — the
+# mechanical fast-path auto-approved it as a "routine single-repo
+# refactor", and implement later hit the missing symbol (BLOCKED
+# ASK_USER + a 7-ticket cascade).  The fast-path never resolves the
+# actually-pinned rev nor greps the tree for the symbol, so its
+# "caller migration only" conclusion is unverified.  Such a draft MUST
+# fall through to the full refine agent, whose prompt rule
+# (agent_definitions/refine.yaml) resolves the pinned rev, greps the
+# tree for the referenced symbol, and if it is absent, gates the spec on
+# a caller pin-bump to a rev shipping the symbol or routes the missing
+# symbol to the owning lib as a prerequisite.
+
+# Class markers: the spec's scope is a caller-only cross-repo migration
+# premised on a shared library already shipping the referenced symbol.
+# Small, extensible list — no NLP generalisation (same convention as the
+# detectors above).
+_CALLER_MIGRATION_CLASS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Explicit "caller migration only" / "caller-only" scoping.
+    re.compile(r"\bcaller[- ]only\b", re.IGNORECASE),
+    re.compile(r"\bcaller migration\b", re.IGNORECASE),
+    # "consume shared <lib>" / "migrate <repo> to consume <lib>".
+    re.compile(r"\bconsume\s+(?:the\s+)?shared\b", re.IGNORECASE),
+    re.compile(r"\bconsume\s+robotsix[-_]\w+\b", re.IGNORECASE),
+    re.compile(r"\bmigrat\w*\s+[^\n]{0,60}\bconsume\b", re.IGNORECASE),
+    # "the shared lib already exists / is already a dependency".
+    re.compile(r"\bshared lib(?:rary)?\s+already\b", re.IGNORECASE),
+    re.compile(
+        r"\bshared\s+(?:implementation|lib(?:rary)?)\s+already\b", re.IGNORECASE
+    ),
+    re.compile(r"\balready a (?:git )?dep\w*\b", re.IGNORECASE),
+)
+
+
+def _caller_migration_class_marker(text: str) -> str | None:
+    """Return the matched substring of the first caller-only cross-repo
+    migration / shared-lib-shipped premise pattern in *text*, or
+    ``None``.
+
+    Pure function — used by the refine fast-path gate to decide whether
+    a draft is a caller-only migration premised on a shared library
+    already shipping the referenced symbol.
+    """
+    for pattern in _CALLER_MIGRATION_CLASS_PATTERNS:
+        m = pattern.search(text or "")
+        if m is not None:
+            return m.group(0)
+    return None
+
+
+def _caller_migration_gate_blocks(text: str) -> str | None:
+    """Return the matched marker when the refine fast-path must NOT
+    auto-approve *text*, else ``None``.
+
+    Blocks a caller-only cross-repo migration draft whose premise is
+    "the shared lib already exists and is already a dependency" (meta /
+    survey gap tickets of the form "consume shared <lib>" /
+    "caller migration only"): a closed extraction does NOT guarantee the
+    referenced symbol ships at the rev the caller actually pins, and the
+    fast-path never resolves that rev nor greps the tree for the symbol,
+    so its "caller migration only - routine refactor" conclusion is
+    unverified (live robotsix-file-hub bb0f: `robotsix_http.testing` /
+    `create_async_test_client` absent from source + uv.lock at pinned
+    rev a77b6b11 despite a closed extraction ticket).  Falls through to
+    the full refine agent, whose prompt rule resolves the pinned rev,
+    greps for the symbol, and if absent gates on a pin-bump to a rev
+    shipping it or routes the missing symbol to the owning lib as a
+    prerequisite.
+    """
+    return _caller_migration_class_marker(text)

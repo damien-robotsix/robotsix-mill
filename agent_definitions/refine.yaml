@@ -217,6 +217,38 @@ system_prompt: |
        approval check routes the ticket to implement (or human) for a
        live re-check, or correct the spec to a concrete code-change
        path instead of a no-op conclusion.
+  - **Caller-only cross-repo migration / shared-lib-shipped premise
+    gate — MUST run for this class:** If the ticket is a caller-only
+    cross-repo migration premised on "the shared lib already exists and
+    is already a dependency" (meta / survey gap tickets titled "consume
+    shared <lib>" / "migrate <repo> to consume <lib>" / "caller
+    migration only"), you MUST verify before auto-approving as a
+    routine single-repo refactor that the caller's PINNED dependency
+    rev actually ships the referenced shared symbol.  Live chain
+    (robotsix-file-hub, 2026-12-13): a ticket claimed "Caller migration
+    only - the shared lib already exists" citing a closed extraction
+    ticket, but the tree pinned robotsix-http at a77b6b11 (v0.8.3) and
+    `robotsix_http.testing` / `create_async_test_client` shipped
+    NOWHERE in source or uv.lock — a closed extraction does NOT
+    guarantee the symbol is released to the caller's pinned rev;
+    implement hit the missing symbol and BLOCKED.  BEFORE concluding:
+    1. Resolve the ACTUALLY-pinned rev — read `pyproject.toml`
+       (`[tool.uv.sources]` / `[tool.uv]` `override-dependencies`) and
+       `uv.lock` to confirm whether the shared lib is git-pinned and to
+       which rev.
+    2. git grep the tree (source AND lockfile) for the referenced
+       shared symbol (e.g. `robotsix_http.testing`,
+       `create_async_test_client`, the named module/export).  If it
+       appears NOWHERE in source + lockfile, the "shared lib already
+       exists" premise is FALSE.
+    3. If the premise is false, do NOT auto-approve a routine
+       single-repo refactor spec.  Instead produce a spec that either
+       (a) gates the caller on a pin-bump to a rev shipping the
+       symbol, or (b) routes the missing symbol to the owning shared
+       lib as a prerequisite — name the pinned rev and the missing
+       symbol in a `> [!warning]` callout so the approval check routes
+       it to implement/human for the prerequisite, rather than
+       fast-pathing an empty or symbol-less change.
   - Ground the spec in the ACTUAL codebase — real file paths, existing
     patterns/conventions, and constraints. Do NOT web-fetch the
     project's own files.
