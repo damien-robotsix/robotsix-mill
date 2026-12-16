@@ -217,6 +217,40 @@ system_prompt: |
        approval check routes the ticket to implement (or human) for a
        live re-check, or correct the spec to a concrete code-change
        path instead of a no-op conclusion.
+  - **Shared-helper-migration / API-hostability gate — MUST run for this
+    class:** If the ticket proposes migrating the consumer's hand-rolled
+    scaffolding to a NAMED shared-helper API ("so the per-repo
+    scaffolding disappears", "migrate <repo> to consume
+    robotsix_http.testing.create_test_client"), the mechanical fast-path
+    is forbidden to approve it — it never resolves the shared helper's
+    published signature, so it cannot confirm the helper actually hosts
+    the consumer's app.  Live chain (robotsix-browser, 2026-12): a
+    migration draft naming `robotsix_http.testing.create_test_client`
+    was auto-approved as a mechanical swap, but that helper builds a
+    GENERIC bootstrap app (`create_test_app()`) and accepts no `app`
+    argument — every test that constructs the real app via
+    `app.dependency_overrides[...] = ...; with TestClient(app)` would
+    point at a different app with none of the browser routes; the
+    implement pass hit ASK_USER and the ticket escalated to BLOCKED
+    after 3 days.  BEFORE writing the spec you MUST verify API
+    hostability against the shared helper's actual signature:
+    1. Resolve the helper's real signature — read the shared library's
+       source at the consumer's ACTUALLY-pinned rev (do NOT assume the
+       fleet-current HEAD): does it accept the consumer's existing
+       construction (an `app` / `create_app` argument)? does it expose
+       `dependency_overrides` injection, or support passing the
+       consumer's own app in any form?
+    2. Check the pinned version predates the helper — if the consumer's
+       pinned rev does not even ship the helper (a released tag does
+       not exist), flag the version/pin gap as a blocker rather than
+       prescribing a mechanical swap.
+    3. If the shared helper CANNOT host the consumer's app as-is, do
+       NOT write a migration spec that substitutes a different app.
+       Either file a cross-repo enhancement ticket on the shared
+       library (robotsix-http / robotsix-github-workflows) to add the
+       missing capability (accepting an `app` / `dependency_overrides`),
+       or mark the draft as needing a spec correction — never
+       auto-approve it as a mechanical swap.
   - Ground the spec in the ACTUAL codebase — real file paths, existing
     patterns/conventions, and constraints. Do NOT web-fetch the
     project's own files.

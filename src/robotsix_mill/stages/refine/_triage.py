@@ -57,6 +57,7 @@ from .spec_validation import (
     _fast_path_scope_checks,
     _parity_gate_blocks,
     _pinned_dep_gate_blocks,
+    _shared_helper_migration_gate_blocks,
     _sync_check_gate_blocks,
 )
 
@@ -1113,6 +1114,34 @@ def handle_triage_decision(
             ticket.id,
             pinned_dep_gate_block,
         )
+    # --- shared-helper-migration / API-hostability gate ---
+    # A draft proposing to migrate the consumer's hand-rolled scaffolding
+    # to a NAMED shared-helper API ("so the per-repo scaffolding
+    # disappears", "migrate <repo> to consume
+    # robotsix_http.testing.create_test_client") cannot be APPROVEd from
+    # the fast-path's shallow reading: it never resolves the shared
+    # helper's published signature, so it cannot confirm the helper
+    # accepts the consumer's construction (an existing `app` /
+    # `create_app`, or `dependency_overrides` injection).  Live
+    # robotsix-browser (2026-12): `robotsix_http.testing.create_test_client`
+    # builds a GENERIC bootstrap app (`create_test_app()`) and accepts no
+    # `app` argument — substituting it pointed every test at a different
+    # app with none of the browser routes; the implement pass hit
+    # ASK_USER and the ticket escalated to BLOCKED after 3 days.  Fall
+    # through to the full refine agent, whose prompt rule resolves the
+    # shared helper's signature and confirms API hostability before
+    # APPROVE can stand.
+    helper_migration_gate_block = _shared_helper_migration_gate_blocks(
+        f"{ticket.title}\n\n{draft}"
+    )
+    if helper_migration_gate_block:
+        log.info(
+            "%s: shared-helper-migration/API-hostability gate — matched "
+            "%r; falling through to the full refine agent for shared-"
+            "helper signature verification",
+            ticket.id,
+            helper_migration_gate_block,
+        )
     if (
         draft.strip()
         and (
@@ -1122,6 +1151,7 @@ def handle_triage_decision(
         and not sync_check_block
         and not parity_gate_block
         and not pinned_dep_gate_block
+        and not helper_migration_gate_block
     ):
         # --- fast-path pre-checks: emptiness + scope ---
         scope_checks = _fast_path_scope_checks(draft)
