@@ -1173,6 +1173,26 @@ def test_missing_toolchain_routing_ticket_dedups_across_repeats(tmp_path, monkey
     assert len(matches) == 1
 
 
+def test_toolchain_missing_outcome_uses_agent_gap_id_when_supplied(
+    tmp_path, monkeypatch
+):
+    """The agent-supplied CiFixResult.gap_id is threaded through to drive
+    dedup (falling back to the stable constant when empty/whitespace), so the
+    declared field is actually consumed."""
+    ctx = _gh(tmp_path)
+    t = _fixing_ci(ctx)
+    stage = CIFixStage()
+    out = stage._toolchain_missing_outcome(t, ctx, ["flutter"], gap_id="my_gap_1")
+    assert out.next_state is State.BLOCKED
+    assert "my_gap_1" in out.note
+    assert "ci_fix_missing_dart_toolchain" not in out.note
+    assert any("my_gap_1" in (x.title or "") for x in ctx.service.list())
+    # Empty/whitespace gap id falls back to the stable constant.
+    out_fallback = stage._toolchain_missing_outcome(t, ctx, ["flutter"], gap_id="  ")
+    assert "ci_fix_missing_dart_toolchain" in out_fallback.note
+    assert "  " not in out_fallback.note
+
+
 def test_sandbox_missing_toolchain_probe_failure_falls_through(tmp_path, monkeypatch):
     """If the sandbox probe itself fails (infra down), the gate returns []
     and the normal agent path runs instead of asserting a bogus gap."""

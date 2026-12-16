@@ -1267,6 +1267,7 @@ class CIFixStage(Stage):
         ticket: Ticket,
         ctx: StageContext,
         missing: list[str],
+        gap_id: str | None = None,
     ) -> Outcome:
         """File the deduped mill-infra routing ticket and return the BLOCKED outcome.
 
@@ -1274,8 +1275,13 @@ class CIFixStage(Stage):
         dedup guard (exact-title match against non-terminal tickets) makes the
         filing idempotent across the many PR tickets that share the same
         repo-level toolchain gap, so this never spams.
+
+        ``gap_id`` is the stable mill-infra gap id used as the dedup key,
+        defaulting to :data:`_MISSING_TOOLCHAIN_GAP_ID` when not supplied (the
+        deterministic stage-gate path). The agent path may pass the
+        agent-supplied ``CiFixResult.gap_id`` when non-empty.
         """
-        gap_id = _MISSING_TOOLCHAIN_GAP_ID
+        gap_id = (gap_id or "").strip() or _MISSING_TOOLCHAIN_GAP_ID
         tools = ", ".join(f"`{t}`" for t in missing)
         repo_label = (
             ctx.repo_config.board_id
@@ -1564,7 +1570,12 @@ class CIFixStage(Stage):
                 if result.toolchain
                 else _required_toolchain_binaries(repo_dir) or ["toolchain"]
             )
-            return self._toolchain_missing_outcome(ticket, ctx, missing)
+            # The agent-supplied gap id (CiFixResult.gap_id) drives dedup
+            # when the agent populated it; fall back to the stable mill-infra
+            # constant when empty/whitespace.
+            return self._toolchain_missing_outcome(
+                ticket, ctx, missing, result.gap_id.strip() or None
+            )
 
         # FAILED, or None on crash — the agent could not turn CI green within
         # its iteration budget (or hit an unrecoverable error). Block so a
