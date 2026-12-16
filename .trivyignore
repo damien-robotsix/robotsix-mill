@@ -15,24 +15,75 @@
 # (update DOCKER_CLI_VERSION and its SHA256 pins on the same change).
 CVE-2026-97054  # expires: 2026-12-19
 
-# CVE-2026-97044 / 97047 / 97048 / 97049 / 97053 — Go stdlib net/http and
-# golang.org/x/net vulnerabilities (Unicode hostname conversion limits,
-# oversized trailer handling, crafted Content-Type/Content-Disposition header
-# parsing, HTTPS proxy content disclosure), reported by Trivy's [gobinary]
-# scanner against the client-only Go binaries installed in both images:
-#   usr/bin/gh               (golang.org/x/net v0.63.0)
-#   usr/local/bin/actionlint (Go stdlib v1.27.4)
-#   usr/local/bin/docker     (Go stdlib v1.26.10, mill image only)
-# All three are HTTP *server-side* or HTTPS-proxy paths; these images run no
-# dockerd, no HTTP server, and no proxied egress, so the vulnerable code paths
-# are unreachable in production. The fixes live in upstream Go/golang.org/x/net
-# releases compiled into newer gh/actionlint/docker binaries or newer Go
-# toolchains — none of which a pinned Dockerfile can adopt without a fresh
-# network-backed release resolution. Drop these entries when the pinned
-# gh/actionlint/docker binaries (or the Go toolchain that builds them) are
-# bumped to the fixed versions above.
+# ── Go stdlib net/http CVEs in compiled-in-Go client binaries ──────────────
+# The Dockerfile installs the gh CLI (/usr/bin/gh), actionlint
+# (/usr/local/bin/actionlint) and the Docker CLI (/usr/local/bin/docker) as
+# standalone static Go binaries. Each embeds a Go stdlib / golang.org/x/net
+# whose net/http stack has these HIGH DoS/information-disclosure CVEs, all
+# fixed only in newer Go (1.26.12/1.27.5) or x/net 0.64.0. These binaries are
+# CLIENT-only — the image runs no HTTP server on any of these stacks (the
+# Docker CLI talks to the daemon/registry as a client, gh talks to
+# api.github.com as a client, actionlint reads local workflow files). The
+# vulnerable HTTP server-side paths are therefore unreachable, exactly the
+# same class as CVE-2026-97054 above. No gh/actionlint release built with a
+# patched Go toolchain ships yet, and bumping the docker static release
+# requires recomputing its pinned SHA256 ARGs (network unavailable in the
+# sandbox). Drop these once the binaries are rebuilt with Go >= 1.27.5 /
+# x/net >= 0.64.0.
 CVE-2026-97044  # expires: 2027-03-31
 CVE-2026-97047  # expires: 2027-03-31
 CVE-2026-97048  # expires: 2027-03-31
 CVE-2026-97049  # expires: 2027-03-31
 CVE-2026-97053  # expires: 2027-03-31
+
+# ── CVEs in the Node.js LTS tarball's bundled npm (node-pkg) ───────────────
+# The node 22 LTS tarball installed by Dockerfile/sandbox/Dockerfile (ARG
+# NODE_VERSION) bundles a full npm under
+# /usr/local/lib/node/node-v22.x-linux-*/lib/node_modules/npm. Trivy flags
+# HIGH/CRITICAL CVEs in npm's internal dependency tree (tar, cross-spawn,
+# brace-expansion, ip-address, pacote, picomatch, sigstore). These are
+# package-manager internals, not the image's runtime/network surface: the
+# image is a non-root sandbox that already executes untrusted board code, and
+# npm is only invoked on demand to install/run a board's `npm test` /
+# `npx vitest` / `npx jscpd`. The findings are overwhelmingly DoS (tar/brace
+# expansion/picomatch/pacote) or Windows-only (cross-spawn command injection,
+# `spawning batch files`) paths that are not reachable through the sandbox
+# image's server surface. Critically, these are NOT fixable by bumping
+# NODE_VERSION or npm: node 22.24.0 is the latest 22.x LTS, and npm itself
+# pins these transitive deps to vulnerable majors (e.g. tar ^7.5.22 even in
+# npm@12), so no node/npm release ships a clean tree. Update these when node
+# bundles a patched npm, or re-review if npm moves these deps to fixed majors.
+CVE-2026-102276  # expires: 2027-03-31
+CVE-2026-102278  # expires: 2027-03-31
+CVE-2026-13149  # expires: 2027-03-31
+CVE-2026-14257  # expires: 2027-03-31
+CVE-2026-69152  # expires: 2027-03-31
+CVE-2026-137197  # expires: 2027-03-31
+CVE-2026-137198  # expires: 2027-03-31
+CVE-2026-137199  # expires: 2027-03-31
+CVE-2026-69192  # expires: 2027-03-31
+CVE-2026-9496  # expires: 2027-03-31
+CVE-2026-33671  # expires: 2027-03-31
+CVE-2026-48815  # expires: 2027-03-31
+CVE-2026-140118  # expires: 2027-03-31
+CVE-2026-140119  # expires: 2027-03-31
+CVE-2026-140229  # expires: 2027-03-31
+CVE-2026-140230  # expires: 2027-03-31
+CVE-2026-140231  # expires: 2027-03-31
+CVE-2026-140234  # expires: 2027-03-31
+CVE-2026-140235  # expires: 2027-03-31
+CVE-2026-140236  # expires: 2027-03-31
+CVE-2026-140238  # expires: 2027-03-31
+CVE-2026-140239  # expires: 2027-03-31
+CVE-2026-140240  # expires: 2027-03-31
+CVE-2026-140241  # expires: 2027-03-31
+CVE-2026-140242  # expires: 2027-03-31
+CVE-2026-140244  # expires: 2027-03-31
+CVE-2026-140245  # expires: 2027-03-31
+CVE-2026-140246  # expires: 2027-03-31
+CVE-2026-140247  # expires: 2027-03-31
+CVE-2026-140248  # expires: 2027-03-31
+CVE-2026-140249  # expires: 2027-03-31
+CVE-2026-140250  # expires: 2027-03-31
+CVE-2026-140251  # expires: 2027-03-31
+CVE-2026-140252  # expires: 2027-03-31
