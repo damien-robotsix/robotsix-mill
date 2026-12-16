@@ -770,3 +770,115 @@ def test_decision_plain_draft_still_fast_paths(ctx_factory):
 
     assert outcome is not None
     assert "mechanical draft fast-path" in (outcome.note or "")
+
+
+# ===========================================================================
+# handle_triage_decision — caller-only cross-repo migration / shared-lib-
+# shipped premise gate
+# ===========================================================================
+
+
+def test_caller_migration_class_marker_matches_consume_shared_forms():
+    """The class detector recognises the meta / survey caller-migration
+    phrasings: 'caller migration only - the shared lib already exists',
+    'consume shared <lib>', and 'migrate <repo> to consume <lib>'."""
+    sv = _spec_validation()
+    assert (
+        sv._caller_migration_class_marker(
+            "Caller migration only - the shared lib already exists and is "
+            "already a dependency"
+        )
+        is not None
+    )
+    assert (
+        sv._caller_migration_class_marker(
+            "Migrate robotsix-file-hub to consume robotsix-http"
+        )
+        is not None
+    )
+    assert (
+        sv._caller_migration_class_marker(
+            "consume the shared robotsix-http testing helper"
+        )
+        is not None
+    )
+    # A plain single-file change is not this class.
+    assert (
+        sv._caller_migration_class_marker(
+            "Add the foo_enabled flag to src/robotsix_mill/config/settings.py"
+        )
+        is None
+    )
+
+
+def test_caller_migration_gate_blocks_false_premise():
+    """A caller-only migration premised on the shared lib already
+    shipping the symbol blocks the fast-path — a closed extraction does
+    NOT guarantee the symbol is released to the caller's pinned rev, and
+    the fast-path never greps the tree for it.  A plain draft does not."""
+    sv = _spec_validation()
+    incident = (
+        "Caller migration only - the shared lib already exists and is "
+        "already a dependency: consume robotsix_http.testing's "
+        "create_async_test_client"
+    )
+    assert sv._caller_migration_gate_blocks(incident) is not None
+    plain = "Bump the timeout to 30s in src/robotsix_mill/config/settings.py"
+    assert sv._caller_migration_gate_blocks(plain) is None
+
+
+def test_decision_caller_migration_falls_through_to_refine(ctx_factory):
+    """A caller-only cross-repo migration draft whose premise is 'the
+    shared lib already exists and is already a dependency' is NOT
+    auto-approved by the mechanical fast-path — it falls through to the
+    full refine agent (None), even for a deterministic source, so the
+    refine agent can resolve the pinned rev and grep for the symbol."""
+    ctx = ctx_factory()
+    draft = (
+        "Caller migration only - the shared lib already exists and is "
+        "already a dependency: migrate robotsix-file-hub to consume "
+        "robotsix_http.testing's create_async_test_client"
+    )
+    t = _ticket(
+        ctx,
+        "migrate robotsix-file-hub to consume robotsix-http",
+        draft,
+        source=SourceKind.AUDIT,
+    )
+    ws = ctx.service.workspace(t)
+
+    assert (
+        _triage.handle_triage_decision(
+            ctx,
+            t,
+            draft,
+            None,
+            ws,
+            ctx.settings,
+            _triage_result("REFINE", "caller migration"),
+        )
+        is None
+    )
+
+
+def test_decision_non_caller_migration_draft_still_fast_paths(ctx_factory):
+    """A mechanical draft that is NOT a caller-only cross-repo migration
+    still fast-path auto-approves on a deterministic source — the gate
+    only blocks unverified shared-lib-shipped premises."""
+    ctx = ctx_factory()
+    draft = "Rename the `foo_enabled` flag to `enabled` in src/robotsix_mill/config/settings.py"
+    t = _ticket(ctx, "Rename a config flag", draft, source=SourceKind.AUDIT)
+    ws = ctx.service.workspace(t)
+
+    outcome = _triage.handle_triage_decision(
+        ctx,
+        t,
+        draft,
+        None,
+        ws,
+        ctx.settings,
+        _triage_result("REFINE", "rename flag"),
+    )
+
+    assert outcome is not None
+    assert "mechanical draft fast-path" in (outcome.note or "")
