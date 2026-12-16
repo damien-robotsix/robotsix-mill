@@ -13,8 +13,14 @@ from robotsix_mill.core.states import State
 from robotsix_mill.scm.forge import github
 from robotsix_mill.scm.vcs import git_ops
 from robotsix_mill.stages import StageContext
-from robotsix_mill.stages.ci_fix import CIFixStage
+from robotsix_mill.stages.base import Outcome
+from robotsix_mill.stages.ci_fix import (
+    CIFixStage,
+    _oos_seen_key,
+    _save_oos_seen,
+)
 from robotsix_mill.stages.ci_fix_helpers import (
+    UPSTREAM_CI_BLOCK_MARKER,
     _build_failing_summary,
     _format_alert_summary_block,
     _partition_alerts_by_diff,
@@ -1872,3 +1878,272 @@ def test_oos_seen_key_stable_across_path_line_and_run_noise():
 
     other = [{"name": "Lint"}]
     assert _oos_seen_key(other, s1) != _oos_seen_key(failing, s1)
+
+
+# ---------------------------------------------------------------------------
+# Relation guard: unrelated non-code diff -> passive upstream park (no fix ticket)
+# ---------------------------------------------------------------------------
+
+# Repo-level code/test-gate failing checks a non-code diff cannot influence.
+_RELATION_FAILING = [
+    {"name": "Tests", "summary": "run", "text": None, "annotations": []},
+    {
+        "name": "Dependency audit (SARIF)",
+        "summary": "run",
+        "text": None,
+        "annotations": [],
+    },
+]
+_RELATION_SUMMARY = (
+    "## ❌ Tests\n\n## ❌ Dependency audit (SARIF)\n\n**Job logs:**\nlog"
+)
+
+
+def test_relation_guard_blocks_unrelated_diff_no_spawn(tmp_path, monkeypatch):
+    """_spawn_or_reuse_fix with an unrelated non-code changed_paths returns
+    BLOCKED with a UPSTREAM_CI_BLOCK_MARKER note and does NOT call
+    spawn_dependency_fix (no ci_fix_dependency ticket created)."""
+    ctx = _gh(tmp_path)
+    t = _fixing_ci(ctx)
+    _setup_repo(ctx, t)
+    # Green-wins path is not green here (proceed to the relation guard).
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.CIFixStage._close_when_fix_already_on_main",
+        lambda *a, **k: None,
+    )
+    spawn_calls = []
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.dependency_fix.spawn_dependency_fix",
+        lambda *a, **k: spawn_calls.append(1) or Outcome(State.BLOCKED, "fix"),
+    )
+
+    stage = CIFixStage()
+    out = stage._spawn_or_reuse_fix(
+        t,
+        ctx,
+        t.branch,
+        _oos_result(),
+        _RELATION_SUMMARY,
+        "abc123",
+        [],
+        failing=_RELATION_FAILING,
+        changed_paths={"Makefile"},
+    )
+    assert out.next_state is State.BLOCKED
+    assert out.note.startswith(UPSTREAM_CI_BLOCK_MARKER)
+    assert "Tests" in out.note
+    assert "Makefile" in out.note
+    # spawn_dependency_fix was never invoked, so no fix ticket was created.
+    assert spawn_calls == []
+    assert ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY) == []
+
+
+def test_relation_guard_green_wins_before_guard(tmp_path, monkeypatch):
+    """The green path (_close_when_fix_already_on_main returning DONE) runs
+    FIRST and returns before the relation guard — no spawn for a Makefile
+    edit when main is already green."""
+    ctx = _gh(tmp_path)
+    t = _fixing_ci(ctx)
+    _setup_repo(ctx, t)
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.CIFixStage._close_when_fix_already_on_main",
+        lambda *a, **k: Outcome(
+            State.DONE, "no change needed — already green at origin/main HEAD"
+        ),
+    )
+    spawn_calls = []
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.dependency_fix.spawn_dependency_fix",
+        lambda *a, **k: spawn_calls.append(1) or Outcome(State.BLOCKED, "fix"),
+    )
+
+    stage = CIFixStage()
+    out = stage._spawn_or_reuse_fix(
+        t,
+        ctx,
+        t.branch,
+        _oos_result(),
+        _RELATION_SUMMARY,
+        "abc123",
+        [],
+        failing=_RELATION_FAILING,
+        changed_paths={"Makefile"},
+    )
+    assert out.next_state is State.DONE
+    assert "already green at origin/main HEAD" in out.note
+    assert spawn_calls == []
+
+
+def test_relation_guard_related_diff_still_spawns(tmp_path, monkeypatch):
+    """A related diff (src/**) still reaches spawn_dependency_fix — no
+    behavior change for genuinely related diffs."""
+    ctx = _gh(tmp_path)
+    t = _fixing_ci(ctx)
+    _setup_repo(ctx, t)
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.CIFixStage._close_when_fix_already_on_main",
+        lambda *a, **k: None,
+    )
+    spawn_calls = []
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.dependency_fix.spawn_dependency_fix",
+        lambda *a, **k: spawn_calls.append(1) or Outcome(State.BLOCKED, "fix"),
+    )
+
+    stage = CIFixStage()
+    out = stage._spawn_or_reuse_fix(
+        t,
+        ctx,
+        t.branch,
+        _oos_result(),
+        _RELATION_SUMMARY,
+        "abc123",
+        [],
+        failing=_RELATION_FAILING,
+        changed_paths={"src/app.py"},
+    )
+    assert out.next_state is State.BLOCKED
+    assert spawn_calls == [1]
+
+
+def _fixing_ci_src(ctx, source):
+    """Like _fixing_ci but creates the ticket with an explicit *source*."""
+    t = ctx.service.create("x", "y", source=source)
+    for st in (
+        State.READY,
+        State.DELIVERABLE,
+        State.IMPLEMENT_COMPLETE,
+        State.FIXING_CI,
+    ):
+        ctx.service.transition(t.id, st)
+    ctx.service.set_branch(t.id, f"mill/{t.id}")
+    return ctx.service.get(t.id)
+
+
+def test_relation_guard_source_ci_exempt(tmp_path, monkeypatch):
+    """A source=ci ticket is exempt from the relation guard (it exists to fix
+    the breakage) — it still reaches spawn_dependency_fix even for a
+    non-code diff."""
+    ctx = _gh(tmp_path)
+    t = _fixing_ci_src(ctx, SourceKind.CI)
+    _setup_repo(ctx, t)
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.CIFixStage._close_when_fix_already_on_main",
+        lambda *a, **k: None,
+    )
+    spawn_calls = []
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.dependency_fix.spawn_dependency_fix",
+        lambda *a, **k: spawn_calls.append(1) or Outcome(State.BLOCKED, "fix"),
+    )
+
+    stage = CIFixStage()
+    stage._spawn_or_reuse_fix(
+        t,
+        ctx,
+        t.branch,
+        _oos_result(),
+        _RELATION_SUMMARY,
+        "abc123",
+        [],
+        failing=_RELATION_FAILING,
+        changed_paths={"Makefile"},
+    )
+    assert spawn_calls == [1]
+
+
+def test_relation_guard_repeat_oos_forwards_changed_paths(tmp_path, monkeypatch):
+    """A repeat-OOS memo hit re-routes into _handle_out_of_scope and MUST
+    forward changed_paths so the relation guard still fires on the second
+    cycle without the agent."""
+    ctx = _gh(tmp_path)
+    t = _fixing_ci(ctx)
+    repo_dir = _setup_repo(ctx, t)
+    memo = {
+        _oos_seen_key(_RELATION_FAILING, _RELATION_SUMMARY): {
+            "summary": "repo debt — not this ticket's diff",
+            "out_of_scope_reason": "outside this ticket's diff",
+            "failing_check": "Tests",
+            "required_change_area": "repo-level",
+        }
+    }
+    _save_oos_seen(ctx, t, memo)
+
+    forwarded = {}
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.CIFixStage._handle_out_of_scope",
+        # changed_paths is the final positional arg forwarded by
+        # _suppress_repeat_oos.
+        lambda *a, **k: (
+            forwarded.update(changed_paths=a[-1]) or Outcome(State.BLOCKED, "handled")
+        ),
+    )
+
+    stage = CIFixStage()
+    out = stage._suppress_repeat_oos(
+        t,
+        ctx,
+        _RELATION_FAILING,
+        _RELATION_SUMMARY,
+        repo_dir,
+        t.branch,
+        "abc123",
+        changed_paths={"Makefile"},
+    )
+    assert out is not None
+    assert forwarded.get("changed_paths") == {"Makefile"}
+
+
+def test_relation_guard_handle_out_of_scope_forwards_changed_paths(
+    tmp_path, monkeypatch
+):
+    """_handle_out_of_scope forwards changed_paths into _spawn_or_reuse_fix
+    (the end-to-end threading from run -> _suppress_repeat_oos ->
+    _handle_out_of_scope -> _spawn_or_reuse_fix)."""
+    ctx = _gh(tmp_path)
+    _oos_forge(monkeypatch, alert_paths=("src/untouched.py",))
+    t = _fixing_ci(ctx)
+    repo_dir = _setup_repo(ctx, t)
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.CIFixStage._reject_in_scope_alerts",
+        lambda *a, **k: None,
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.CIFixStage._refresh_stale_branch_once",
+        lambda *a, **k: None,
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.CIFixStage._retry_transient_ci_failure",
+        lambda *a, **k: None,
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.CIFixStage._recheck_after_merged_fix",
+        lambda *a, **k: None,
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.CIFixStage._verify_env_drift_on_target",
+        lambda *a, **k: None,
+    )
+    forwarded = {}
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.CIFixStage._spawn_or_reuse_fix",
+        # changed_paths is the final positional arg forwarded by
+        # _handle_out_of_scope.
+        lambda *a, **k: (
+            forwarded.update(changed_paths=a[-1]) or Outcome(State.BLOCKED, "x")
+        ),
+    )
+
+    stage = CIFixStage()
+    stage._handle_out_of_scope(
+        t,
+        ctx,
+        t.branch,
+        _oos_result(),
+        _RELATION_SUMMARY,
+        "abc123",
+        repo_dir,
+        _RELATION_FAILING,
+        changed_paths={"Makefile"},
+    )
+    assert forwarded.get("changed_paths") == {"Makefile"}

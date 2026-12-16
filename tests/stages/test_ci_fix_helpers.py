@@ -8,6 +8,7 @@ _alert_loc, _write_text, and _FailingContext.
 import pytest
 
 from robotsix_mill.stages.ci_fix_helpers import (
+    UPSTREAM_CI_BLOCK_MARKER,
     _alert_loc,
     _FailingContext,
     _format_alert_refs,
@@ -15,7 +16,14 @@ from robotsix_mill.stages.ci_fix_helpers import (
     _format_labelled_alerts,
     _normalize_ci_failure_reason,
     _write_text,
+    diff_unrelated_to_checks,
+    unrelated_diff_park_note,
 )
+
+# Code/test-gate failing checks used throughout the relation-guard tests —
+# the shared ``python-ci`` ``Tests`` / ``Dependency audit (SARIF)`` red on
+# ``main`` that a one-file non-code diff cannot influence.
+_CODEGATE_FAILING = [{"name": "Tests"}, {"name": "Dependency audit (SARIF)"}]
 
 # ---------------------------------------------------------------------------
 # _alert_loc
@@ -964,3 +972,106 @@ class TestNormalizeCiFailureReason:
         k1 = _normalize_ci_failure_reason(f, s1)
         k2 = _normalize_ci_failure_reason(f, s2)
         assert k1 != k2
+
+
+# ---------------------------------------------------------------------------
+# diff_unrelated_to_checks
+# ---------------------------------------------------------------------------
+
+
+def test_diff_unrelated_true_for_makefile():
+    assert diff_unrelated_to_checks({"Makefile"}, _CODEGATE_FAILING) is True
+
+
+def test_diff_unrelated_true_for_periodic_prompt_yaml():
+    assert (
+        diff_unrelated_to_checks(
+            {".robotsix-mill/periodic/website_status_check.yaml"},
+            _CODEGATE_FAILING,
+        )
+        is True
+    )
+
+
+def test_diff_unrelated_true_for_docs():
+    assert diff_unrelated_to_checks({"docs/x.md"}, _CODEGATE_FAILING) is True
+    assert diff_unrelated_to_checks({"docs/guide.rst"}, _CODEGATE_FAILING) is True
+
+
+def test_diff_unrelated_true_for_readme():
+    assert diff_unrelated_to_checks({"README.md"}, _CODEGATE_FAILING) is True
+    assert diff_unrelated_to_checks({"LICENSE"}, _CODEGATE_FAILING) is True
+
+
+def test_diff_unrelated_true_for_generic_makefiles():
+    assert diff_unrelated_to_checks({"GNUmakefile"}, _CODEGATE_FAILING) is True
+    assert diff_unrelated_to_checks({"Makefile.rules.mk"}, _CODEGATE_FAILING) is True
+
+
+def test_diff_unrelated_false_for_code_paths():
+    assert diff_unrelated_to_checks({"src/app/main.py"}, _CODEGATE_FAILING) is False
+    assert diff_unrelated_to_checks({"tests/test_x.py"}, _CODEGATE_FAILING) is False
+    assert diff_unrelated_to_checks({"pyproject.toml"}, _CODEGATE_FAILING) is False
+    assert diff_unrelated_to_checks({"uv.lock"}, _CODEGATE_FAILING) is False
+    assert (
+        diff_unrelated_to_checks({".github/workflows/ci.yml"}, _CODEGATE_FAILING)
+        is False
+    )
+    assert (
+        diff_unrelated_to_checks({".pre-commit-config.yaml"}, _CODEGATE_FAILING)
+        is False
+    )
+    assert diff_unrelated_to_checks({"config/foo.py"}, _CODEGATE_FAILING) is False
+
+
+def test_diff_unrelated_false_for_mixed_diff():
+    """A mixed diff (one non-code path + one code path) is NOT unrelated —
+    it may influence the gate, so it keeps today's spawn/park behavior."""
+    assert (
+        diff_unrelated_to_checks({"Makefile", "src/app.py"}, _CODEGATE_FAILING) is False
+    )
+
+
+def test_diff_unrelated_false_for_empty_paths():
+    assert diff_unrelated_to_checks(set(), _CODEGATE_FAILING) is False
+
+
+def test_diff_unrelated_false_for_empty_failing():
+    assert diff_unrelated_to_checks({"Makefile"}, []) is False
+
+
+def test_diff_unrelated_false_for_file_type_linter_checks():
+    """A failing check that is a file-type linter may be the subject of the
+    diff itself, so the predicate errs toward related (False)."""
+    assert diff_unrelated_to_checks({"Makefile"}, [{"name": "markdownlint"}]) is False
+    assert diff_unrelated_to_checks({"docs/x.md"}, [{"name": "check-yaml"}]) is False
+
+
+def test_diff_unrelated_false_for_non_code_gate_check():
+    """A failing check that is not a code/test gate (e.g. a docs build) can
+    be influenced by the diff — never treated as unrelated."""
+    assert diff_unrelated_to_checks({"Makefile"}, [{"name": "Build docs"}]) is False
+
+
+def test_diff_unrelated_normalizes_paths():
+    """Paths are stripped and empties dropped; empty strings never count."""
+    assert (
+        diff_unrelated_to_checks({"  Makefile  ", "", "  "}, _CODEGATE_FAILING) is True
+    )
+
+
+# ---------------------------------------------------------------------------
+# unrelated_diff_park_note
+# ---------------------------------------------------------------------------
+
+
+def test_unrelated_diff_park_note_starts_with_marker():
+    note = unrelated_diff_park_note({"Makefile"}, _CODEGATE_FAILING)
+    assert note.startswith(UPSTREAM_CI_BLOCK_MARKER)
+
+
+def test_unrelated_diff_park_note_names_checks_and_paths():
+    note = unrelated_diff_park_note({"Makefile"}, _CODEGATE_FAILING)
+    assert "Tests" in note
+    assert "Dependency audit (SARIF)" in note
+    assert "Makefile" in note
