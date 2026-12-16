@@ -14,3 +14,26 @@
 # in the sandbox. Drop this entry once a patched docker CLI release ships
 # (update DOCKER_CLI_VERSION and its SHA256 pins on the same change).
 CVE-2026-97054  # expires: 2026-12-19
+
+# CVE-2026-97044 / 97047 / 97048 / 97049 / 97053 — client-side net/http & mime
+# vulnerabilities in the client-only CLI binaries shipped in this image:
+#   - CVE-2026-97044 (IDNA/Unicode hostname size limit) in golang.org/x/net
+#     v0.63.0 (gh) and Go stdlib (actionlint, docker).
+#   - CVE-2026-97047 (HTTP/1 trailer flooding from a malicious backend) in
+#     golang.org/x/net v0.63.0 (gh) and Go stdlib (actionlint, docker).
+#   - CVE-2026-97048 / 97049 (crafted Content-Type / Content-Disposition
+#     MIME parsing) and CVE-2026-97053 (HTTPS proxy content observation) in
+#     Go stdlib (actionlint v1.27.4, docker v1.26.10).
+# All of these are reachable only in a client role against an HTTP backend.
+# gh/docker talk exclusively to trusted endpoints (github.com, the Docker
+# registry/daemon) inside CI, and actionlint performs no network I/O, so no
+# untrusted server input reaches the vulnerable paths. The patched toolchains
+# (Go stdlib >= 1.27.5 / golang.org/x/net >= 0.64.0) are not yet available in
+# the pinned build images or released gh binary. Drop these once the
+# toolchains/CLI releases are bumped (golang:1.27.5 base and gh with
+# x/net >= 0.64.0).
+CVE-2026-97044  # expires: 2027-03-31
+CVE-2026-97047  # expires: 2027-03-31
+CVE-2026-97048  # expires: 2027-03-31
+CVE-2026-97049  # expires: 2027-03-31
+CVE-2026-97053  # expires: 2027-03-31
