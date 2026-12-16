@@ -1694,3 +1694,181 @@ def test_out_of_scope_target_red_still_parks(tmp_path, monkeypatch):
     out = CIFixStage().run(t, ctx)
     assert out.next_state is State.BLOCKED
     assert len(ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Repeat-OOS suppression: within-ticket cross-cycle memory
+# ---------------------------------------------------------------------------
+
+
+def test_repeat_oos_second_cycle_main_green_closes_without_agent(tmp_path, monkeypatch):
+    """Same failure, second cycle, main green -> close without a second agent
+    turn.  The memo (recorded on the first cycle) re-routes the repeat into
+    the deterministic OOS handling, which re-consults origin/main and closes
+    DONE as no-change — the agent is invoked only once across both runs."""
+    ctx = _gh(tmp_path)
+    _target_forge(monkeypatch, conclusion="failure")
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix._check_upstream_ci_breakage",
+        lambda *a, **k: None,
+    )
+    calls = []
+
+    def _spy(**k):
+        calls.append(1)
+        return _oos_result()
+
+    monkeypatch.setattr("robotsix_mill.stages.ci_fix.run_ci_fix_agent", _spy)
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.push_with_lease",
+        lambda *a, **k: None,
+    )
+
+    t = _fixing_ci(ctx)
+    _setup_repo(ctx, t)
+
+    # First cycle: main still red -> agent diagnoses OUT_OF_SCOPE and parks.
+    out1 = CIFixStage().run(t, ctx)
+    assert out1.next_state is State.BLOCKED
+    assert len(ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)) == 1
+    assert calls == [1]
+
+    # Second cycle on the SAME ticket: main now green.  Memo re-routes into
+    # OOS handling -> _close_when_fix_already_on_main closes WITHOUT the agent.
+    _target_forge(monkeypatch, conclusion="success")
+    out2 = CIFixStage().run(t, ctx)
+    assert out2.next_state is State.DONE
+    assert "already green at origin/main HEAD" in (out2.note or "")
+    assert calls == [1]  # agent invoked exactly once across both runs
+    assert len(ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)) == 1
+
+
+def test_repeat_oos_second_cycle_main_still_red_reparks_without_agent(
+    tmp_path, monkeypatch
+):
+    """Same failure, second cycle, main still red -> re-park without a second
+    agent turn.  The memo re-route goes through resolve_existing_fix label
+    dedup, so no sibling fix ticket is spawned and the dependency count stays
+    at 1."""
+    ctx = _gh(tmp_path)
+    _target_forge(monkeypatch, conclusion="failure")
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix._check_upstream_ci_breakage",
+        lambda *a, **k: None,
+    )
+    calls = []
+
+    def _spy(**k):
+        calls.append(1)
+        return _oos_result()
+
+    monkeypatch.setattr("robotsix_mill.stages.ci_fix.run_ci_fix_agent", _spy)
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.push_with_lease",
+        lambda *a, **k: None,
+    )
+
+    t = _fixing_ci(ctx)
+    _setup_repo(ctx, t)
+
+    out1 = CIFixStage().run(t, ctx)
+    assert out1.next_state is State.BLOCKED
+    assert calls == [1]
+    assert len(ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)) == 1
+
+    out2 = CIFixStage().run(t, ctx)
+    assert out2.next_state is State.BLOCKED
+    assert calls == [1]  # agent not re-invoked
+    # No sibling spawned — the memo re-route re-parks on the existing fix.
+    assert len(ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)) == 1
+
+
+def test_repeat_oos_different_failure_still_runs_agent(tmp_path, monkeypatch):
+    """Different failure (different failing check name) -> memo miss -> the
+    agent still runs.  The memo can never suppress a genuinely new failure."""
+    ctx = _gh(tmp_path)
+    _target_forge(monkeypatch, conclusion="failure", check="CodeQL")
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix._check_upstream_ci_breakage",
+        lambda *a, **k: None,
+    )
+    calls = []
+
+    def _spy(**k):
+        calls.append(1)
+        return _oos_result()
+
+    monkeypatch.setattr("robotsix_mill.stages.ci_fix.run_ci_fix_agent", _spy)
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.push_with_lease",
+        lambda *a, **k: None,
+    )
+
+    t = _fixing_ci(ctx)
+    _setup_repo(ctx, t)
+
+    CIFixStage().run(t, ctx)
+    assert calls == [1]
+
+    # Second run with a DIFFERENT failing check name -> a different memo key
+    # -> memo miss -> agent invoked again.
+    _target_forge(monkeypatch, conclusion="failure", check="Lint")
+    out2 = CIFixStage().run(t, ctx)
+    assert out2.next_state is State.BLOCKED
+    assert len(calls) == 2  # agent invoked again (once per run) on the memo miss
+
+
+def test_repeat_oos_corrupt_memo_guard_returns_none_agent_runs(tmp_path, monkeypatch):
+    """A corrupt ci_fix_oos_seen.json loads as {} and the guard returns None,
+    so the agent runs as today (best-effort read, never raised)."""
+    ctx = _gh(tmp_path)
+    _target_forge(monkeypatch, conclusion="failure")
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix._check_upstream_ci_breakage",
+        lambda *a, **k: None,
+    )
+    calls = []
+
+    def _spy(**k):
+        calls.append(1)
+        return _oos_result()
+
+    monkeypatch.setattr("robotsix_mill.stages.ci_fix.run_ci_fix_agent", _spy)
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.push_with_lease",
+        lambda *a, **k: None,
+    )
+
+    t = _fixing_ci(ctx)
+    _setup_repo(ctx, t)
+    # Pre-seed a corrupt memo file.
+    artifacts = ctx.service.workspace(t).artifacts_dir
+    artifacts.mkdir(parents=True, exist_ok=True)
+    (artifacts / "ci_fix_oos_seen.json").write_text("{not json")
+
+    out = CIFixStage().run(t, ctx)
+    assert calls == [1]  # guard returned None -> agent ran
+    assert out.next_state is State.BLOCKED
+
+
+def test_oos_seen_key_stable_across_path_line_and_run_noise():
+    """Key stability is inherited from _normalize_ci_failure_reason: the same
+    failing check with differing path:line / run-id / timestamp noise produces
+    the same _oos_seen_key; a different check produces a different key."""
+    from robotsix_mill.stages.ci_fix import _oos_seen_key
+
+    failing = [{"name": "Trivy"}]
+    s1 = (
+        "## ❌ FAILED: Trivy\n\n**Annotations:**\n"
+        "- [error] Dockerfile:10: CVE-2026-97044 in libfoo\n"
+        "run 1234567890\n2026-12-16T16:19:00Z"
+    )
+    s2 = (
+        "## ❌ FAILED: Trivy\n\n**Annotations:**\n"
+        "- [error] Dockerfile:42: CVE-2026-97044 in libfoo\n"
+        "run 9999999999\n2026-12-16T16:27:00Z"
+    )
+    assert _oos_seen_key(failing, s1) == _oos_seen_key(failing, s2)
+
+    other = [{"name": "Lint"}]
+    assert _oos_seen_key(other, s1) != _oos_seen_key(failing, s1)
