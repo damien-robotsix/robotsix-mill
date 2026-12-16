@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextvars
+import json
 import logging
 import subprocess
 import time
@@ -139,6 +140,75 @@ _CI_MERGED_RECHECK = "ci_fix_merged_recheck.txt"
 # per repo+toolchain, and stamped into every short-circuit note so the gap
 # is infra-visible and greppable.
 _MISSING_TOOLCHAIN_GAP_ID = "ci_fix_missing_dart_toolchain"
+
+# Per-ticket "already diagnosed OUT_OF_SCOPE" memo.  Keyed on the stable
+# check-name + normalized-annotation signature, so a pre-existing gate
+# failure outside the ticket's diff is re-routed straight into the OOS
+# handling on the next cycle — re-consulting origin/main and either closing
+# (green) or re-parking on the reused fix ticket (still red) — WITHOUT
+# re-invoking the LLM agent.  Bound to the most recent distinct keys so it
+# cannot grow unboundedly per ticket.
+_CI_OOS_SEEN = "ci_fix_oos_seen.json"
+_CI_OOS_SEEN_MAX_KEYS = 12
+
+
+def _oos_seen_key(failing: list[dict[str, Any]], failing_summary: str) -> str:
+    """Stable per-ticket key identifying an OUT_OF_SCOPE CI failure.
+
+    Thin alias of :func:`_normalize_ci_failure_reason` — the "check-name +
+    annotation signature" digest.  Strips ``path:line`` prefixes and
+    timestamps, so a given check/annotation hashes identically across cycles
+    even when run ids / line numbers drift.
+    """
+    return _normalize_ci_failure_reason(failing, failing_summary)
+
+
+def _load_oos_seen(ctx: StageContext, ticket: Ticket) -> dict[str, dict[str, Any]]:
+    """Best-effort read of the per-ticket OOS-seen memo.
+
+    Returns ``{}`` when the file is missing or corrupt so the caller treats
+    the failure as not-yet-diagnosed (the agent runs as today).
+    """
+    try:
+        path = ctx.service.workspace(ticket).artifacts_dir / _CI_OOS_SEEN
+        if not path.exists():
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        log.warning(
+            "%s: failed to read oos-seen memo — starting fresh",
+            ticket.id,
+            exc_info=True,
+        )
+        return {}
+
+
+def _save_oos_seen(
+    ctx: StageContext, ticket: Ticket, memo: dict[str, dict[str, Any]]
+) -> None:
+    """Best-effort bounded write of the per-ticket OOS-seen memo.
+
+    Prunes to the most recent ``_CI_OOS_SEEN_MAX_KEYS`` distinct keys (oldest
+    first) on write.  A write failure is logged, never raised.
+    """
+    try:
+        if len(memo) > _CI_OOS_SEEN_MAX_KEYS:
+            # Dict preserves insertion order, so the trailing slice holds the
+            # most recently recorded keys.
+            trimmed: dict[str, dict[str, Any]] = {}
+            for key in list(memo.keys())[-_CI_OOS_SEEN_MAX_KEYS:]:
+                trimmed[key] = memo[key]
+            memo = trimmed
+        path = ctx.service.workspace(ticket).artifacts_dir / _CI_OOS_SEEN
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(memo), encoding="utf-8")
+    except Exception:
+        log.warning(
+            "%s: failed to save oos-seen memo",
+            ticket.id,
+            exc_info=True,
+        )
 
 
 def _is_budget_cap_error(exc: BaseException) -> bool:
@@ -658,6 +728,20 @@ class CIFixStage(Stage):
         conflict_outcome = self._reroute_when_pr_conflicting(ticket, ctx, branch)
         if conflict_outcome is not None:
             return conflict_outcome
+
+        # --- Repeat-OOS suppression guard (before the LLM agent) ---
+        # A pre-existing gate failure outside the ticket's diff that was
+        # ALREADY diagnosed OUT_OF_SCOPE in a prior cycle is re-routed
+        # straight into the deterministic OOS handling — re-consulting
+        # origin/main and either closing (green) or re-parking on the reused
+        # fix ticket (still red) — WITHOUT re-invoking the LLM agent.  A
+        # changed check/annotation yields a new key, so a genuinely new
+        # in-diff failure always reaches the agent.
+        repeat_oos = self._suppress_repeat_oos(
+            ticket, ctx, failing, failing_summary, repo_dir, branch, head_sha
+        )
+        if repeat_oos is not None:
+            return repeat_oos
 
         # Agent phase: the ci-fix agent is ONE-SHOT — it fixes the failure
         # and pushes, then reports DONE (or FAILED/OUT_OF_SCOPE). It does NOT
@@ -2412,6 +2496,61 @@ class CIFixStage(Stage):
             "checks on it — rebasing before any CI fix is attempted.",
         )
 
+    def _suppress_repeat_oos(
+        self,
+        ticket: Ticket,
+        ctx: StageContext,
+        failing: list[dict[str, Any]],
+        failing_summary: str,
+        repo_dir: str,
+        branch: str,
+        head_sha: str = "",
+    ) -> Outcome | None:
+        """Re-route a previously-diagnosed OUT_OF_SCOPE failure without a
+        fresh LLM turn.
+
+        When the SAME failure (same check-name + annotation signature) was
+        already diagnosed OUT_OF_SCOPE on this ticket in a prior cycle, the
+        memoized verdict is reconstructed and passed to
+        :meth:`_handle_out_of_scope` — which re-consults origin/main (closing
+        when green) or re-parks on the reused fix ticket (still red), all
+        deterministically, without re-invoking the LLM agent.
+
+        Returns an ``Outcome`` (the re-routed OOS handling) when the failure
+        is a known repeat, or ``None`` to proceed to the agent phase — when
+        there is no positive evidence to act on (no failing check / no repo
+        dir), or the failure has not been diagnosed before (memo miss), so a
+        genuinely new in-diff failure always reaches the agent.
+        """
+        if not failing or not repo_dir:
+            return None
+        prev = _load_oos_seen(ctx, ticket).get(_oos_seen_key(failing, failing_summary))
+        if prev is None:
+            # First diagnosis for this exact failure — proceed to the agent.
+            return None
+        result = CiFixResult(
+            status="OUT_OF_SCOPE",
+            summary=prev["summary"],
+            out_of_scope_reason=prev["out_of_scope_reason"],
+            failing_check=prev["failing_check"],
+            required_change_area=prev["required_change_area"],
+        )
+        log.info(
+            "%s: repeat OUT_OF_SCOPE failure already diagnosed — re-routing "
+            "into deterministic OOS handling without re-running the agent",
+            ticket.id,
+        )
+        return self._handle_out_of_scope(
+            ticket,
+            ctx,
+            branch,
+            result,
+            failing_summary,
+            head_sha,
+            repo_dir,
+            failing,
+        )
+
     def _retry_transient_ci_failure(
         self,
         ticket: Ticket,
@@ -2523,6 +2662,22 @@ class CIFixStage(Stage):
         """
         artifacts_dir = ctx.service.workspace(ticket).artifacts_dir
         refresh_path = artifacts_dir / _CI_REFRESH_COUNTER
+
+        # --- Record this OUT_OF_SCOPE diagnosis for the next cycle ---
+        # Persist the verdict keyed on the failure's identity (check-name +
+        # annotation signature) so a later cycle of the SAME ticket can
+        # short-circuit straight into this deterministic OOS routing without
+        # re-invoking the LLM agent (within-ticket cross-cycle memory).  Runs
+        # regardless of whether the pass below parks, reuses, or closes, so
+        # the diagnosis is always available to the next cycle.
+        memo = _load_oos_seen(ctx, ticket)
+        memo[_oos_seen_key(failing or [], failing_summary)] = {
+            "summary": result.summary,
+            "out_of_scope_reason": result.out_of_scope_reason,
+            "failing_check": result.failing_check,
+            "required_change_area": result.required_change_area,
+        }
+        _save_oos_seen(ctx, ticket, memo)
 
         # Deterministic title so the spawn is idempotent across cycles AND
         # across parent tickets. It must NOT embed LLM output
