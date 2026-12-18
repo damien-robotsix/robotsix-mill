@@ -103,6 +103,11 @@ run_survey_agent
 run_test_gap_agent
 run_triage_boilerplate_agent
 run_state_sync_agent
+# run_deterministic_rename_remediation — public wrapper around
+# consolidate_stale_rename_refs; src callers use the post-processing inline
+# in _remediate_stale_rename_drafts, so this entry point is only exercised by
+# tests (vulture only scans src/, 60% confidence).
+run_deterministic_rename_remediation
 run_docstring_coverage_agent
 run_module_size_agent
 run_mypy_baseline_agent
