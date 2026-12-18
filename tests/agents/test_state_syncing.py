@@ -195,3 +195,134 @@ def test_state_sync_presence_file(tmp_path):
     assert presence.exists(), f"Missing presence file: {presence}"
     data = yaml.safe_load(presence.read_text())
     assert data["name"] == "state_sync"
+
+
+# --- Deterministic mechanical-rename consolidation ---
+
+
+def test_find_stale_rename_refs_consolidates_two_files_into_one_gap(tmp_path):
+    """Two files referencing the same stale literal produce ONE consolidated
+    gap keyed on the class (the removed state literal)."""
+    repo = tmp_path / "repo"
+    (repo / "tests" / "runners").mkdir(parents=True)
+    (repo / "tests" / "runners" / "a_test.py").write_text(
+        "def test_prune_covers_human_approval_waits():\n    pass\n"
+    )
+    (repo / "tests" / "runners" / "b_test.py").write_text(
+        "def test_close_human_approval_state():\n    pass\n"
+    )
+    gaps = state_sync_agent.run_deterministic_rename_remediation(
+        repo, {"human_approval": "human_issue_approval"}
+    )
+    assert len(gaps) == 1
+    gap = gaps[0]
+    assert gap.literal == "human_approval"
+    assert gap.gap_id == "stale_human_approval"  # keyed on class, not file
+    assert gap.title == 'state sync: stale — "human_approval"'
+    assert len(gap.occurrences) == 2
+    paths = {r.path for r in gap.occurrences}
+    assert paths == {
+        "tests/runners/a_test.py",
+        "tests/runners/b_test.py",
+    }
+    assert "human_issue_approval" in gap.body
+    assert "tests/runners/a_test.py" in gap.body
+    assert "tests/runners/b_test.py" in gap.body
+
+
+def test_find_stale_rename_refs_skips_legitimate_module_references(tmp_path):
+    """Real module/class references sharing a removed state value's spelling
+    are never flagged as stale."""
+    repo = tmp_path / "repo"
+    module = repo / "src" / "robotsix_mill" / "stages" / "merge"
+    module.mkdir(parents=True)
+    (module / "human_approval.py").write_text("class HumanApprovalMixin:\n    pass\n")
+    runners = repo / "tests" / "runners"
+    runners.mkdir(parents=True)
+    (runners / "x_test.py").write_text(
+        "def test_renamed_human_approval_ref():\n    pass\n"
+    )
+    gaps = state_sync_agent.run_deterministic_rename_remediation(
+        repo, {"human_approval": "human_issue_approval"}
+    )
+    assert len(gaps) == 1
+    paths = [r.path for r in gaps[0].occurrences]
+    assert paths == ["tests/runners/x_test.py"]
+
+
+def test_find_stale_rename_refs_separates_distinct_literals(tmp_path):
+    """Distinct stale literals yield separate consolidated gaps."""
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "a_test.py").write_text("def f_human_approval():\n    pass\n")
+    (repo / "tests" / "b_test.py").write_text("def f_old_draft():\n    pass\n")
+    gaps = state_sync_agent.run_deterministic_rename_remediation(
+        repo, {"human_approval": "human_issue_approval", "old_draft": "draft"}
+    )
+    assert {g.literal for g in gaps} == {"human_approval", "old_draft"}
+    assert {g.gap_id for g in gaps} == {"stale_human_approval", "stale_old_draft"}
+
+
+def test_remediate_consolidates_per_file_drafts_to_one_class_gap(tmp_path):
+    """The deterministic post-process merges the agent's per-file stale drafts
+    for the same class into a single consolidated draft."""
+    repo = tmp_path / "repo"
+    (repo / "tests" / "runners").mkdir(parents=True)
+    (repo / "tests" / "runners" / "a_test.py").write_text(
+        "def f_human_approval():\n    pass\n"
+    )
+    (repo / "tests" / "runners" / "b_test.py").write_text(
+        "def g_human_approval():\n    pass\n"
+    )
+    result = state_sync_agent.StateSyncResult(
+        updated_memory="memory",
+        summary="scanned the tree",
+        draft_titles=['state sync: stale — "human_approval"'] * 2,
+        draft_bodies=["a fix for a_test.py", "b fix for b_test.py"],
+        gap_ids=["stale_human_approval_in_a_test", "stale_human_approval_in_b_test"],
+    )
+    out = state_sync_agent._remediate_stale_rename_drafts(result, repo)
+    assert len(out.draft_titles) == 1
+    assert out.gap_ids == ["stale_human_approval"]
+    assert "tests/runners/a_test.py" in out.draft_bodies[0]
+    assert "tests/runners/b_test.py" in out.draft_bodies[0]
+
+
+def test_remediate_preserves_non_stale_drafts(tmp_path):
+    """Non-stale drafts pass through the deterministic post-process untouched."""
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "a_test.py").write_text("def f_human_approval():\n    pass\n")
+    result = state_sync_agent.StateSyncResult(
+        updated_memory="memory",
+        summary="s",
+        draft_titles=['state sync: typo — "readi"'],
+        draft_bodies=["a typo"],
+        gap_ids=["typo_readi"],
+    )
+    out = state_sync_agent._remediate_stale_rename_drafts(result, repo)
+    assert out.draft_titles == ['state sync: typo — "readi"']
+    assert out.gap_ids == ["typo_readi"]
+    assert out.draft_bodies == ["a typo"]
+
+
+def test_remediate_noop_without_repo_or_stale_literals():
+    """No repo_dir or no stale drafts leaves the result unchanged."""
+    result = state_sync_agent.StateSyncResult(
+        updated_memory="memory",
+        summary="s",
+        draft_titles=['state sync: stale — "human_approval"'],
+        draft_bodies=["fix"],
+        gap_ids=["stale_human_approval_in_a"],
+    )
+    assert state_sync_agent._remediate_stale_rename_drafts(result, None) is result
+    empty = state_sync_agent.StateSyncResult(
+        updated_memory="memory",
+        summary="s",
+        draft_titles=['state sync: typo — "readi"'],
+        draft_bodies=["fix"],
+        gap_ids=["typo_readi"],
+    )
+    repo = None
+    out = state_sync_agent._remediate_stale_rename_drafts(empty, repo)
+    assert out.gap_ids == ["typo_readi"]
