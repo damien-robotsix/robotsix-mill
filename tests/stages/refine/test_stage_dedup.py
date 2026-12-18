@@ -277,6 +277,58 @@ def test_dedup_unrefined_draft_candidate_proceeds_to_refine(ctx_factory, monkeyp
 
 
 # ---------------------------------------------------------------------------
+# 5a-ter. dedup: HUMAN_MR_APPROVAL candidate → proceed to refine
+# ---------------------------------------------------------------------------
+
+
+def test_dedup_human_mr_approval_candidate_proceeds_to_refine(ctx_factory, monkeypatch):
+    """A ``duplicate_of`` candidate parked at HUMAN_MR_APPROVAL (its MR is
+    awaiting human merge approval — the fix has NOT landed on main) is
+    non-actionable.  Closing a drift-detection ticket into it is a no-op
+    for the drift it reports: a completeness_check detection ticket was
+    being silently dedup-closed as resolved/uneventful (then
+    retrospect-skipped) while the underlying tool-version drift stayed
+    live in the tree.  The detection ticket must stay open — refine
+    runs — rather than short-circuit to DONE."""
+    ctx = ctx_factory(require_approval="false", refine_triage_enabled="false")
+    t = _ticket(ctx, body="Fix the login form")
+
+    # Candidate fix parked at the human-MR-approval gate — the drift it
+    # fixes is still live until a human approves and merges the MR.
+    cand = _ticket(ctx, title="Login form fix", body="Fix the login form")
+    for st in (
+        State.READY,
+        State.DELIVERABLE,
+        State.IMPLEMENT_COMPLETE,
+        State.HUMAN_MR_APPROVAL,
+    ):
+        ctx.service.transition(cand.id, st, note=f"to {st}")
+    cand = ctx.service.get(cand.id)
+    assert cand.state is State.HUMAN_MR_APPROVAL
+
+    refine_called = []
+
+    def _track(*a, **k):
+        refine_called.append(1)
+        return _mock_refine_ok(spec_markdown="## Problem\nDo it")(*a, **k)
+
+    _apply_default_mocks(
+        monkeypatch,
+        run_refine_agent=_track,
+        run_dedup_check=_mock_dedup(
+            duplicate_of=cand.id, already_done=None, reason="same drift"
+        ),
+    )
+
+    out = RefineStage().run(t, ctx)
+
+    # Not closed as a duplicate — the live drift stays tracked.
+    assert out.next_state is State.READY
+    assert "duplicate" not in (out.note or "")
+    assert len(refine_called) == 1
+
+
+# ---------------------------------------------------------------------------
 # 5b. dedup: already_done candidate with MERGED branch → DONE (no regression)
 # ---------------------------------------------------------------------------
 
