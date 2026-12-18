@@ -565,7 +565,7 @@ def test_prune_parked_venvs_removes_venvs_keeps_clone(tmp_path, monkeypatch):
     db.reset_engine()
 
 
-def test_prune_parked_venvs_covers_human_approval_waits(tmp_path, monkeypatch):
+def test_prune_parked_venvs_covers_human_issue_approval_waits(tmp_path, monkeypatch):
     """HUMAN_MR_APPROVAL and HUMAN_ISSUE_APPROVAL park on a human just as
     BLOCKED does, so their venvs are reclaimed too."""
     s = _make_settings(tmp_path)
