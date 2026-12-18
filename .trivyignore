@@ -15,11 +15,12 @@
 # (update DOCKER_CLI_VERSION and its SHA256 pins on the same change).
 CVE-2026-97054  # expires: 2026-12-19
 
-# CVE-2026-97044 / 97047 / 97048 / 97049 / 97053 — Go stdlib net/http and
-# golang.org/x/net vulnerabilities (Unicode hostname conversion limits,
+# CVE-2026-97044 / 97047 / 97048 / 97049 / 97050 / 97053 — Go stdlib net/http
+# and golang.org/x/net vulnerabilities (Unicode hostname conversion limits,
 # oversized trailer handling, crafted Content-Type/Content-Disposition header
-# parsing, HTTPS proxy content disclosure), reported by Trivy's [gobinary]
-# scanner against the client-only Go binaries installed in both images:
+# parsing, HTTPS proxy content disclosure, ReportErrorsWithLegacySemantics
+# error-reporting panic), reported by Trivy's [gobinary] scanner against the
+# client-only Go binaries installed in both images:
 #   usr/bin/gh               (golang.org/x/net v0.63.0)
 #   usr/local/bin/actionlint (Go stdlib v1.27.4)
 #   usr/local/bin/docker     (Go stdlib v1.26.10, mill image only)
@@ -35,4 +36,5 @@ CVE-2026-97044  # expires: 2027-03-31
 CVE-2026-97047  # expires: 2027-03-31
 CVE-2026-97048  # expires: 2027-03-31
 CVE-2026-97049  # expires: 2027-03-31
+CVE-2026-97050  # expires: 2027-03-31
 CVE-2026-97053  # expires: 2027-03-31
