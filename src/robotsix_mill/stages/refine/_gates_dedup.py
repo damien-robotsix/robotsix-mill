@@ -514,11 +514,21 @@ def _is_valid_dedup_target(
 # Open states with no pipeline-driven implementation path until a human
 # acts: the worker never runs them, so a dedup close onto one buries the
 # draft's scope in a ticket that will not move.
+#
+# A candidate parked at HUMAN_MR_APPROVAL is likewise not yet landed in
+# the tree — its MR is awaiting human merge approval, so the drift it
+# fixes is still live on main.  A dedup-close onto it is a no-op for the
+# drift: a drift-detection ticket (e.g. completeness_check) merged onto
+# such a fix was previously closed as resolved/uneventful and then
+# retrospect-skipped, silently losing a live drift (observed
+# robotsix-mill-ros2: 20261215T155224Z-tool-version-drift was closed as
+# a duplicate of a ci_fix stuck at human_mr_approval since 2026-11-27).
 NON_ACTIONABLE_DEDUP_STATES: frozenset[State] = frozenset(
     {
         State.BLOCKED,
         State.AWAITING_USER_REPLY,
         State.HUMAN_ISSUE_APPROVAL,
+        State.HUMAN_MR_APPROVAL,
     }
 )
 
