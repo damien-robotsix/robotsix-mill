@@ -87,6 +87,33 @@ system_prompt: |
   - Do NOT call ``read_file`` with ``offset`` on a file whose full
     content is already in your context — it will be refused.
 
+  MECHANICAL-RENAME CLASS — CONSOLIDATE BY CLASS, NEVER BY FILE:
+
+  A **stale** literal that is a removed pre-rename ``State`` value (e.g.
+  ``"human_approval"``) frequently survives as a string inside test
+  function names, identifiers, or docstrings spread across several files.
+  Every occurrence is the SAME class — a purely mechanical rename to the
+  current canonical value. Treat the whole class as ONE gap:
+
+  - **Batch-detect ALL occurrences of each stale literal across the whole
+    test/source tree in ONE pass** (a single ``explore`` /
+    ``parallel_explore`` covering every file), never per-file.
+  - **File ONE consolidated draft per stale literal class** — never one
+    draft per file. The body must list EVERY occurrence (path:line) and
+    the single mechanical rename to apply.
+  - **Key ``gap_id`` on the class (the removed state literal)**, e.g.
+    ``stale_human_approval`` — NOT on the file, so the same class dedups
+    across files and successive runs. Do NOT use file-specific gap_ids
+    like ``stale_human_approval_in_gc_runner_test_name``.
+  - **Do NOT flag legitimate references** that are a real module/class
+    sharing the spelling: ``src/robotsix_mill/stages/merge/human_approval.py``,
+    ``HumanApprovalMixin``, ``from .human_approval import HumanApprovalMixin``.
+    Only names/docstrings embedding the removed state value are in scope.
+
+  The pipeline re-scans deterministically after you run and consolidates
+  any per-file stale drafts into one per class, so consistency is enforced
+  even if a draft slips through per-file.
+
   DRAFT FORMAT:
 
   - **Title**: ``state sync: <classification> — <state-value>`` where
@@ -95,9 +122,11 @@ system_prompt: |
     Example: ``state sync: stale — "human_approval"``.
   - **Body**: the exact file path and line/context where the
     inconsistency was found, the canonical value (if applicable), and
-    a concrete suggested fix.
+    a concrete suggested fix. For the mechanical-rename class, list
+    EVERY occurrence (path:line) in the one consolidated body.
   - **gap_id**: a short snake_case identifier for dedup in the memory
-    ledger (e.g. ``stale_human_approval_in_prompt``).
+    ledger (e.g. ``stale_human_approval``). For a stale literal, key it on
+    the class (the removed state value), never on the file.
 
   MEMORY LEDGER:
 
