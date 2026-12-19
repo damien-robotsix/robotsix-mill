@@ -13,7 +13,7 @@
 # build-args from downloaded tarballs, which needs network access unavailable
 # in the sandbox. Drop this entry once a patched docker CLI release ships
 # (update DOCKER_CLI_VERSION and its SHA256 pins on the same change).
-CVE-2026-97054  # expires: 2026-12-19
+CVE-2026-97054  # expires: 2027-03-31
 
 # CVE-2026-97044 / 97047 / 97048 / 97049 / 97050 / 97053 — Go stdlib net/http
 # and golang.org/x/net vulnerabilities (Unicode hostname conversion limits,
