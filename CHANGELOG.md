@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.8](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.7...v0.25.8) (2026-12-19)
+
+
+### Bug Fixes
+
+* state_sync: consolidate/all stale pre-rename state-name-in-test-name references by class instead of one mechanical-rename ticket per test file (20261218T202640Z-state-sync-consolidate-all-stale-pre-ren-1d1c) ([#3742](https://github.com/damien-robotsix/robotsix-mill/issues/3742)) ([31c5c2c](https://github.com/damien-robotsix/robotsix-mill/commit/31c5c2cfed945d941ad3073d5eb1c7e26a28003a))
+
 ## [0.25.7](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.6...v0.25.7) (2026-12-11)
 
 
