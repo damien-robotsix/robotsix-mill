@@ -14,6 +14,7 @@ and the stdlib-only ``core.duration`` helper for the human-readable
 
 from __future__ import annotations
 
+import importlib
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -151,6 +152,41 @@ class AgentDefinition(BaseModel):
             )
         if self.interval is not None:
             self.interval_seconds = parse_duration(self.interval)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_module_output_type(self) -> AgentDefinition:
+        """Fail fast when ``output_type``/``module`` do not resolve.
+
+        Mirrors the resolution ``build_agent_from_definition`` performs at
+        agent-build time (dotted ``module`` is a full path under the package
+        root, dotless stays under ``agents``). Catching a bad path here
+        surfaces a clear ``ValidationError`` at load time instead of a deep
+        ``ImportError``/``AttributeError`` from the runtime.
+        """
+        if not (self.output_type and self.output_type.strip()):
+            return self
+        if not self.module or not self.module.strip():
+            raise ValueError(
+                f"Agent definition '{self.name}' specifies "
+                f"output_type='{self.output_type}' but module is None"
+            )
+        if "." in self.module:
+            module_name = f"robotsix_mill.{self.module}"
+        else:
+            module_name = f"robotsix_mill.agents.{self.module}"
+        try:
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as exc:
+            raise ValueError(
+                f"Agent definition '{self.name}': module '{self.module}' "
+                f"does not resolve (import '{module_name}' failed: {exc})"
+            ) from exc
+        if getattr(module, self.output_type, None) is None:
+            raise ValueError(
+                f"Agent definition '{self.name}': output_type "
+                f"'{self.output_type}' not found in module '{module_name}'"
+            )
         return self
 
 

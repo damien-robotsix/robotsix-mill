@@ -43,9 +43,9 @@ tools:
   - read_file
 web_knowledge: true
 report_issue: false
-output_type: TestResult
+output_type: DedupResult
 retries: 3
-module: testing
+module: dedup
 skills:
   - foo
   - bar
@@ -60,9 +60,9 @@ skills:
     assert ad.tools == ["explore", "read_file"]
     assert ad.web_knowledge is True
     assert ad.report_issue is False
-    assert ad.output_type == "TestResult"
+    assert ad.output_type == "DedupResult"
     assert ad.retries == 3
-    assert ad.module == "testing"
+    assert ad.module == "dedup"
     assert ad.skills == ["foo", "bar"]
 
 
@@ -651,6 +651,76 @@ tools:
     with pytest.raises(ValidationError) as exc_info:
         load_agent_definition(p)
     assert "Unknown tools" in str(exc_info.value)
+
+
+def test_output_type_without_module_raises_validation_error(tmp_path):
+    """output_type set but module missing fails fast at load time."""
+    p = _write_yaml(
+        tmp_path,
+        """\
+name: missing-module
+level: 1
+system_prompt: test
+output_type: SomeResult
+""",
+    )
+    with pytest.raises(ValidationError) as exc_info:
+        load_agent_definition(p)
+    err_str = str(exc_info.value)
+    assert "output_type" in err_str and "module is None" in err_str
+
+
+def test_bad_module_raises_validation_error(tmp_path):
+    """An unresolvable module path fails at load time, not at build time."""
+    p = _write_yaml(
+        tmp_path,
+        """\
+name: bad-module
+level: 1
+system_prompt: test
+output_type: SomeResult
+module: does_not_exist
+""",
+    )
+    with pytest.raises(ValidationError) as exc_info:
+        load_agent_definition(p)
+    err_str = str(exc_info.value)
+    assert "module" in err_str and "does not resolve" in err_str
+
+
+def test_bad_output_type_raises_validation_error(tmp_path):
+    """A module that lacks the named output_type class fails at load time."""
+    p = _write_yaml(
+        tmp_path,
+        """\
+name: bad-output-type
+level: 1
+system_prompt: test
+output_type: NotAResultClass
+module: dedup
+""",
+    )
+    with pytest.raises(ValidationError) as exc_info:
+        load_agent_definition(p)
+    err_str = str(exc_info.value)
+    assert "output_type" in err_str and "not found in module" in err_str
+
+
+def test_valid_output_type_parses(tmp_path):
+    """A resolvable output_type/module pair loads without error."""
+    p = _write_yaml(
+        tmp_path,
+        """\
+name: good-output-type
+level: 1
+system_prompt: test
+output_type: DedupResult
+module: dedup
+""",
+    )
+    ad = load_agent_definition(p)
+    assert ad.output_type == "DedupResult"
+    assert ad.module == "dedup"
 
 
 def test_report_issue_consistency(monkeypatch):

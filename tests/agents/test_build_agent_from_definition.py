@@ -218,19 +218,17 @@ def test_output_type_empty_string_defaults_to_str(monkeypatch):
     assert kwargs["output_type"] is str
 
 
-def test_module_none_but_output_type_set_raises_valueerror():
-    """When module is None but output_type is set → ValueError."""
-    from robotsix_mill.agents.base import build_agent_from_definition
-    from robotsix_mill.config import Settings
+def test_module_none_but_output_type_set_fails_at_load():
+    """When module is None but output_type is set, the definition fails
+    to validate at load time (ValidationError, a ValueError subclass)
+    rather than deep in build_agent_from_definition."""
+    from pydantic import ValidationError
 
-    definition = _make_definition(
-        output_type="SomeResult",
-        module=None,
-    )
-    settings = Settings()
-
-    with pytest.raises(ValueError, match="module is None"):
-        build_agent_from_definition(settings, definition)
+    with pytest.raises(ValidationError, match="module is None"):
+        _make_definition(
+            output_type="SomeResult",
+            module=None,
+        )
 
 
 # ── override precedence ──────────────────────────────────────────────
