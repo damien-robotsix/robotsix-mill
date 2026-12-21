@@ -908,6 +908,70 @@ def test_module_curator_premise_check_already_classified(tmp_path):
     disposition, note = verdict
     assert disposition == "advisory"
     assert "already classified under module agents" in note
+    # The advisory carries the concrete evidence so triage/refine can
+    # confirm the duplicate deterministically (remediation #3).
+    assert "matching paths glob: src/robotsix_mill/agents/*.py" in note
+    assert "exists on HEAD" in note
+
+
+def test_module_curator_premise_check_modules_yaml_itself_not_flagged(tmp_path):
+    """A classify draft for a genuinely unclassified file must NOT get an
+    'already classified' advisory just because the body mentions
+    docs/modules.yaml, which legitimately lives under the `init` module's
+    paths (the 14ab false-positive shape). Only the target file's
+    classification matters."""
+    # The genuinely unclassified target.
+    target = tmp_path / "tests" / "api" / "test_security_headers.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# security headers\n", encoding="utf-8")
+    # modules.yaml where `init` claims its own registry file but NOT the
+    # target.
+    _write_modules_yaml(tmp_path, [{"id": "init", "paths": ["docs/modules.yaml"]}])
+
+    verdict = _module_curator_premise_check(
+        tmp_path,
+        "Classify tests/api/test_security_headers.py: assign to a module",
+        "tests/api/test_security_headers.py is unclassified; "
+        "docs/modules.yaml is the module registry.",
+    )
+    assert verdict is None
+
+
+def test_module_curator_premise_check_present_file_not_flagged_stale(tmp_path):
+    """A classify draft whose body cites a file by bare basename must not
+    be flagged stale when the file exists at its real tracked path (the
+    e99b false-positive shape)."""
+    real = tmp_path / "tests" / "api" / "test_ui_pages.py"
+    real.parent.mkdir(parents=True, exist_ok=True)
+    real.write_text("# ui pages\n", encoding="utf-8")
+    _write_modules_yaml(tmp_path, [{"id": "init", "paths": ["docs/modules.yaml"]}])
+
+    verdict = _module_curator_premise_check(
+        tmp_path,
+        "Classify tests/api/test_ui_pages.py: assign to a module",
+        "test_ui_pages.py is unclassified.",
+    )
+    assert verdict is None
+
+
+def test_module_curator_premise_check_stale_advisory_carries_evidence(tmp_path):
+    """A genuine stale-path advisory carries the validate_artifact
+    existence result so triage/refine can confirm the premise without the
+    implement pass rediscovering it."""
+    docs = tmp_path / "docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "index.md").write_text("see src/gone.py\n", encoding="utf-8")
+
+    verdict = _module_curator_premise_check(
+        tmp_path,
+        "Classify src/gone.py: assign to a module",
+        "src/gone.py is unclassified.",
+    )
+    assert verdict is not None
+    disposition, note = verdict
+    assert disposition == "advisory"
+    assert "no longer exists on HEAD" in note
+    assert "validate_artifact: MISSING" in note
 
 
 # --- conservative: unmatched / malformed titles return None ---

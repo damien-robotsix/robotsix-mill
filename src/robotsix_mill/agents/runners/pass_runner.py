@@ -35,6 +35,7 @@ from ...core.service import TicketService
 from ...core.states import State
 from ...core.text_utils import tail_keep
 from ...core.workspace import Workspace
+from ..validate_artifact_tool import validate_artifact_path
 from . import module_size_findings
 
 log = logging.getLogger("robotsix_mill.pass_runner")
@@ -863,18 +864,37 @@ def _extract_move_destinations(text: str) -> set[str]:
     return destinations
 
 
-def _any_file_with_basename(repo_dir: Path, basename: str) -> bool:
-    """True when any file under *repo_dir* (excluding VCS dirs) carries
-    this basename. Resolves bare-filename citations in a draft — e.g.
-    ``test_check_schema_freshness.py`` for the real
-    ``tests/.../test_check_schema_freshness.py`` — before the premise
-    check flags them as stale.
+def _resolve_artifact_path(repo_dir: Path, rel_path: str) -> str:
+    """Resolve *rel_path* to a real relative path inside *repo_dir*.
+
+    A bare basename (no ``/``) — e.g. ``test_x.py`` cited for
+    ``tests/.../test_x.py`` — is resolved against the live tree so the
+    premise check validates the actual file rather than a non-existent
+    repo-root sibling. Returns *rel_path* unchanged when no file with
+    that basename exists (the caller's existence check then reports it
+    MISSING) or when the basename is ambiguous.
     """
-    for _dirpath, dirnames, filenames in os.walk(repo_dir):
+    if "/" in rel_path:
+        return rel_path
+    root = Path(repo_dir).resolve()
+    for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__")]
-        if basename in filenames:
-            return True
-    return False
+        if rel_path in filenames:
+            try:
+                return str((Path(dirpath) / rel_path).relative_to(root))
+            except ValueError:
+                return rel_path
+    return rel_path
+
+
+def _is_module_meta_path(rel_path: str) -> bool:
+    """True when *rel_path* is the module registry itself (or its bare
+    basename). The module-curator registry file legitimately lives under
+    a module's paths (``init``), so a draft that merely *mentions*
+    ``docs/modules.yaml`` must never be misread as an unclassified target
+    (the 14ab false-positive shape).
+    """
+    return rel_path in ("docs/modules.yaml", "modules.yaml")
 
 
 def _path_is_referenced_on_head(repo_dir: Path, rel_path: str) -> bool:
@@ -982,20 +1002,26 @@ def _module_curator_premise_check(
             # the draft's claimed-SOURCE paths.
             if path in destinations:
                 continue
-            if "/" not in path:
-                # Bare filename: resolve against the repo tree before
-                # flagging — the draft may cite only the basename (e.g.
-                # `test_x.py` for tests/.../test_x.py).
-                missing = not _any_file_with_basename(repo_dir, path)
-            else:
-                missing = not (repo_dir / path).exists()
-            if missing:
+            # Resolve a bare basename to its real tracked path before the
+            # existence check — a repo-root sibling never exists, so an
+            # unresolved basename would read as MISSING even when the file
+            # is present (the e99b false-positive shape). Existence is
+            # confirmed against the live checkout via validate_artifact.
+            target = _resolve_artifact_path(repo_dir, path)
+            existence = validate_artifact_path(repo_dir, target)
+            if existence.startswith("MISSING"):
                 # Advisory only when the path's disappearance is REAL and
                 # something still references it — an absent AND
                 # unreferenced path is a premise the implement agent
                 # would otherwise have to disprove by hand.
                 if _path_is_referenced_on_head(repo_dir, path):
-                    return ("advisory", f"path {path} no longer exists on HEAD")
+                    return (
+                        "advisory",
+                        (
+                            f"path {path} no longer exists on HEAD "
+                            f"(validate_artifact: {existence})"
+                        ),
+                    )
                 log.info(
                     "module_curator: '%s' no longer exists on HEAD and is "
                     "unreferenced — downgrading stale-path advisory to an "
@@ -1011,6 +1037,17 @@ def _module_curator_premise_check(
                 for path in paths:
                     if path in destinations:
                         continue
+                    # The registry file itself (or its bare basename)
+                    # legitimately lives under a module's paths — never
+                    # treat it as an unclassified target (the 14ab
+                    # false-positive shape).
+                    if _is_module_meta_path(path):
+                        continue
+                    # A claimed-but-missing path is a stale-path concern,
+                    # not an unclassified duplicate — stay silent.
+                    target = _resolve_artifact_path(repo_dir, path)
+                    if validate_artifact_path(repo_dir, target).startswith("MISSING"):
+                        continue
                     for mod in modules:
                         mod_id = mod.get("id", "")
                         for glob in mod.get("paths", []) or []:
@@ -1019,7 +1056,9 @@ def _module_curator_premise_check(
                                     "advisory",
                                     (
                                         f"{path} is already classified under module "
-                                        f"{mod_id} in docs/modules.yaml"
+                                        f"{mod_id} in docs/modules.yaml "
+                                        f"(matching paths glob: {glob}; "
+                                        f"exists on HEAD)"
                                     ),
                                 )
         except Exception:
