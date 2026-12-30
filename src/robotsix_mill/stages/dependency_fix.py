@@ -244,6 +244,50 @@ def _existing_unblocks_of(ctx: StageContext, fix_id: str) -> list[str]:
     return [t for t in parsed if isinstance(t, str) and t != fix_id]
 
 
+def ensure_canonical_fix(
+    ctx: StageContext,
+    *,
+    title: str,
+    description: str,
+    source_kind: SourceKind,
+    priority: bool = False,
+    dedup_labels: list[str] | None = None,
+    exclude_id: str | None = None,
+) -> str:
+    """Resolve the canonical fix ticket for *title*/*dedup_labels*, creating
+    it once if absent, WITHOUT wiring any parking edges.
+
+    Used when a ticket must hand a pre-existing shared-check debt off to its
+    canonical owning fix ticket without parking behind it — a ``ci_fix``
+    dependency-fix ticket never re-parks behind a sibling fix (that builds
+    fix->fix chains that deadlock when the debt classes stay mutually red).
+    Returns the fix ticket id. Unlike :func:`spawn_dependency_fix`, never
+    sets ``depends_on``/``unblocks`` and never returns a BLOCKED outcome; the
+    ticket that parked on the fix (an ordinary source ticket) wires the
+    auto-resume edge when it parks.
+    """
+    board_id = ctx.repo_config.board_id if ctx.repo_config else None
+    fix_id = resolve_existing_fix(
+        ctx,
+        dedup_labels=dedup_labels,
+        title=title,
+        source_kind=source_kind,
+        board_id=board_id,
+        exclude_id=exclude_id,
+    )
+    if fix_id is None:
+        fix_id = _create_fix(
+            ctx,
+            title=title,
+            description=description,
+            source_kind=source_kind,
+            board_id=board_id,
+            priority=priority,
+            dedup_labels=dedup_labels,
+        )
+    return fix_id
+
+
 def _cycle_refusal_outcome(
     ctx: StageContext,
     ticket: Ticket,

@@ -2860,6 +2860,29 @@ class CIFixStage(Stage):
         if green_outcome is not None:
             return green_outcome
 
+        # A ci_fix dependency ticket IS the fix for one shared-check debt.
+        # When ITS OWN fixing_ci pass returns OUT_OF_SCOPE, the failing check
+        # is a SIBLING pre-existing shared-check debt, not this ticket's. It
+        # must not re-park behind that sibling's fix ticket (the previous
+        # behaviour) — parking a fix ticket behind another fix ticket builds
+        # a fix->fix->fix chain that deadlocks when the debt classes stay
+        # mutually red (each fix ticket parks behind the other's, none ever
+        # reaches DONE, and the ordinary source chain that spawned them stays
+        # blocked forever). Instead: route the sibling debt to its canonical
+        # owning fix ticket and mark THIS ticket DONE so its parked
+        # ordinary-source chain auto-resumes — that chain owns the sibling
+        # debt's parking.
+        if ticket.source == SourceKind.CI_FIX_DEPENDENCY:
+            return self._fix_ticket_oos_done(
+                ticket,
+                ctx,
+                existing_fix_id,
+                title=title,
+                description=description,
+                dedup_labels=dedup_labels,
+                block_reason=block_reason,
+            )
+
         outcome = dependency_fix.spawn_dependency_fix(
             ticket,
             ctx,
@@ -2885,6 +2908,69 @@ class CIFixStage(Stage):
         _write_counter(refresh_path, 0)
 
         return outcome
+
+    def _fix_ticket_oos_done(
+        self,
+        ticket: Ticket,
+        ctx: StageContext,
+        existing_fix_id: str | None,
+        *,
+        title: str,
+        description: str,
+        dedup_labels: list[str] | None,
+        block_reason: str,
+    ) -> Outcome:
+        """Close a ``ci_fix`` dependency-fix ticket as DONE instead of
+        re-parking it behind a sibling fix for pre-existing shared-check debt.
+
+        A CI_FIX_DEPENDENCY ticket exists to repair exactly one shared-check
+        debt. An OUT_OF_SCOPE verdict on its own fixing_ci pass means the
+        failing check is a SIBLING pre-existing debt, not this ticket's own.
+        Parking it behind that sibling's fix ticket would build a fix->fix
+        chain that deadlocks when the debt classes stay mutually red — each
+        fix ticket parks behind the other's and none ever reaches DONE, so
+        the ordinary source chain that spawned them stays blocked forever.
+
+        Instead: ensure the sibling debt has a single canonical owning fix
+        ticket (dedup, create it once), record the handoff, and mark THIS
+        ticket DONE — its own remediation is complete — so its parked
+        ordinary-source chain auto-resumes. That chain owns the sibling
+        debt's parking (it re-parks on the canonical fix when it resumes).
+        """
+        sibling_fix_id = existing_fix_id
+        if sibling_fix_id is None:
+            sibling_fix_id = dependency_fix.ensure_canonical_fix(
+                ctx,
+                title=title,
+                description=description,
+                source_kind=SourceKind.CI_FIX_DEPENDENCY,
+                priority=ticket.priority,
+                dedup_labels=dedup_labels,
+                exclude_id=ticket.id,
+            )
+        try:
+            ctx.service.add_history_note(
+                ticket.id,
+                "out-of-scope sibling check is pre-existing shared-check debt "
+                f"owned by fix ticket {sibling_fix_id}; this fix ticket does "
+                "not re-park behind it (no fix→fix chain). Marking DONE — its "
+                "own remediation is complete.",
+            )
+        except Exception:
+            log.warning("%s: failed to record sibling-debt handoff note", ticket.id)
+        # Clear any parking edge this fix ticket acquired from an earlier
+        # re-park so it is not left BLOCKED behind a sibling when it reaches
+        # DONE (its own unblocks edges still fire to resume the ordinary chain).
+        ctx.service.set_depends_on(ticket.id, [])
+        return Outcome(
+            State.DONE,
+            f"{block_reason}. This ticket is itself the dependency fix for its "
+            "own check and does not re-park behind a sibling fix ticket for "
+            "the out-of-scope shared-check debt; the ordinary source chain "
+            "that spawned it owns that debt's parking (routed to canonical "
+            f"fix {sibling_fix_id}). Marked DONE — its own remediation is "
+            "complete.",
+        )
 
     def _close_when_fix_already_on_main(
         self,

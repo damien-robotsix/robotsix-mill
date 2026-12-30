@@ -867,6 +867,101 @@ def test_out_of_scope_spawns_fix_ticket_and_parks(tmp_path, monkeypatch):
     assert json.loads(fix.unblocks) == [t.id]
 
 
+def _fixing_ci_dependency(ctx, title="fix the shared-check debt"):
+    """Create a CI_FIX_DEPENDENCY (dependency-fix) ticket already in FIXING_CI."""
+    t = ctx.service.create(title, source=SourceKind.CI_FIX_DEPENDENCY)
+    for st in (
+        State.READY,
+        State.DELIVERABLE,
+        State.IMPLEMENT_COMPLETE,
+        State.FIXING_CI,
+    ):
+        ctx.service.transition(t.id, st)
+    ctx.service.set_branch(t.id, f"mill/{t.id}")
+    return ctx.service.get(t.id)
+
+
+def test_fix_ticket_out_of_scope_reaches_done_not_repark(tmp_path, monkeypatch):
+    """A CI_FIX_DEPENDENCY ticket whose own fixing_ci pass hits an
+    OUT_OF_SCOPE sibling check reaches DONE instead of re-parking behind a
+    sibling fix — the fix->fix deadlock (776d→f5ca→4827→36da→d2dd).
+
+    The sibling debt is routed to its canonical owning fix ticket (created
+    once) and NO parking edges are wired on this fix ticket, so it is not
+    left BLOCKED behind a sibling while its parked ordinary chain waits.
+    """
+    ctx = _gh(tmp_path)
+    _oos_forge(monkeypatch)
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.run_ci_fix_agent",
+        lambda **k: _oos_result(),
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.push_with_lease",
+        lambda *a, **k: None,
+    )
+
+    t = _fixing_ci_dependency(ctx)
+    _setup_repo(ctx, t)
+
+    out = CIFixStage().run(t, ctx)
+    assert out.next_state is State.DONE
+    assert "does not re-park behind a sibling fix" in out.note
+
+    # The fix ticket is not left parked behind a sibling (no depends_on edge).
+    cur = ctx.service.get(t.id)
+    assert (cur.depends_on or "") == "" or json.loads(cur.depends_on) == []
+
+    # The sibling debt now has a canonical owning fix ticket (created once),
+    # and this fix ticket was NOT added to its auto-resume set.
+    fixes = ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)
+    sibling = [f for f in fixes if f.id != t.id]
+    assert len(sibling) == 1
+    assert json.loads(sibling[0].unblocks or "[]") == []
+
+
+def test_fix_ticket_out_of_scope_reuses_existing_canonical_sibling(
+    tmp_path, monkeypatch
+):
+    """When a canonical sibling fix ticket for the same check already exists
+    (created by an earlier fix ticket's pass), a later CI_FIX_DEPENDENCY
+    ticket DONE-routes to it instead of spawning a duplicate — the create-once
+    dedup of remediation #2."""
+    ctx = _gh(tmp_path)
+    _oos_forge(monkeypatch)
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.run_ci_fix_agent",
+        lambda **k: _oos_result(),
+    )
+    monkeypatch.setattr(
+        "robotsix_mill.stages.ci_fix.git_ops.push_with_lease",
+        lambda *a, **k: None,
+    )
+
+    # First fix ticket: its pass creates the canonical sibling fix for the
+    # (still red) sibling check and DONE-route to it.
+    t1 = _fixing_ci_dependency(ctx, title="first fix ticket")
+    _setup_repo(ctx, t1)
+    out1 = CIFixStage().run(t1, ctx)
+    assert out1.next_state is State.DONE
+    fixes_after_first = ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)
+    sibling = [f for f in fixes_after_first if f.id != t1.id]
+    assert len(sibling) == 1
+
+    # Second fix ticket, same failing sibling check: it reuses the existing
+    # canonical sibling rather than creating a duplicate fix->fix chain.
+    t2 = _fixing_ci_dependency(ctx, title="second fix ticket")
+    _setup_repo(ctx, t2)
+    out2 = CIFixStage().run(t2, ctx)
+    assert out2.next_state is State.DONE
+    assert sibling[0].id in out2.note
+
+    fixes = ctx.service.recent_proposals_for(SourceKind.CI_FIX_DEPENDENCY)
+    # t1 + t2 + the single canonical sibling — no 4th duplicate.
+    assert len(fixes) == 3
+    assert json.loads(sibling[0].unblocks or "[]") == []
+
+
 def test_out_of_scope_is_idempotent_across_cycles(tmp_path, monkeypatch):
     """A second OUT_OF_SCOPE cycle with the same failing_check +
     required_change_area (while the fix ticket is still open) reuses the
