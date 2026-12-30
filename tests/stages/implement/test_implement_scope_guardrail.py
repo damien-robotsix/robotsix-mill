@@ -969,6 +969,95 @@ def test_repo_settings_guard_blocks_dropped_keys(ctx_factory, tmp_path, monkeypa
     assert any("test_command" in n and "config.yaml" in n for n in events)
 
 
+def test_repo_settings_guard_permits_spec_named_key_removal(
+    ctx_factory, tmp_path, monkeypatch
+):
+    """An edit that removes a top-level key the driving spec explicitly
+    names as to-be-dropped (e.g. "remove the `extra_sandbox_packages`
+    block") is permitted — the guard must not strand a deliberate key
+    deletion."""
+    remote = make_bare_repo(tmp_path)
+    ctx = ctx_factory(forge_remote_url=remote, test_command="true")
+    t = _ticket(ctx)
+    _write_file_map(ctx, t, ".robotsix-mill/config.yaml")
+
+    repo, branch = _seed_repo_settings(
+        ctx,
+        remote,
+        t,
+        "test_command: pytest -q\nextra_sandbox_packages:\n  - pip:pytest\n",
+    )
+    # Remove the spec-named key, preserving the others.
+    (repo / ".robotsix-mill" / "config.yaml").write_text("test_command: pytest -q\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "wip: drop extra_sandbox_packages")
+
+    _no_triage(monkeypatch)
+
+    result = ImplementStage._run_scope_guardrail(
+        ctx,
+        t,
+        repo,
+        branch,
+        summary="agent summary",
+        ref_files=None,
+        file_map={".robotsix-mill/config.yaml"},
+        settings=ctx.settings,
+        spec="Remove the `extra_sandbox_packages` block from config.",
+        current_feedback=None,
+    )
+
+    # Guard did not interfere — the dropped key was spec-licensed.
+    assert result.action == "skip_iteration"
+    assert result.outcome is None
+
+
+def test_repo_settings_guard_blocks_unlicensed_key_loss_even_when_spec_names_another(
+    ctx_factory, tmp_path, monkeypatch
+):
+    """A spec that names one key for removal does NOT licence dropping a
+    different key — unrelated key loss still fails closed."""
+    remote = make_bare_repo(tmp_path)
+    ctx = ctx_factory(forge_remote_url=remote, test_command="true")
+    t = _ticket(ctx)
+    _write_file_map(ctx, t, ".robotsix-mill/config.yaml")
+
+    repo, branch = _seed_repo_settings(
+        ctx,
+        remote,
+        t,
+        "test_command: pytest -q\nsmoke_command: scripts/smoke.sh\n"
+        "extra_sandbox_packages:\n  - pip:pytest\n",
+    )
+    # Spec wants extra_sandbox_packages gone; the edit ALSO drops
+    # smoke_command, which the spec never mentions.
+    (repo / ".robotsix-mill" / "config.yaml").write_text("test_command: pytest -q\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "wip: over-aggressive rewrite")
+
+    _no_triage(monkeypatch)
+
+    result = ImplementStage._run_scope_guardrail(
+        ctx,
+        t,
+        repo,
+        branch,
+        summary="agent summary",
+        ref_files=None,
+        file_map={".robotsix-mill/config.yaml"},
+        settings=ctx.settings,
+        spec="Remove the `extra_sandbox_packages` block from config.",
+        current_feedback=None,
+    )
+
+    assert result.action == "return"
+    assert result.outcome is not None
+    assert result.outcome.next_state is State.BLOCKED
+    note = result.outcome.note
+    assert "smoke_command" in note
+    assert "extra_sandbox_packages" not in note
+
+
 def test_repo_settings_guard_blocks_invalid_content(ctx_factory, tmp_path, monkeypatch):
     """(c) An edit introducing a wrong-typed key → guard blocks with the
     validator's problem in the feedback."""

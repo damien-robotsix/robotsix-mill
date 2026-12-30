@@ -20,6 +20,7 @@ from robotsix_mill.config.repo_settings import (
     load_repo_smoke_paths,
     load_repo_test_command,
     resolve_language_instructions,
+    spec_intends_key_removal,
     validate_repo_settings_text,
     warn_if_deprecated_log_folder,
 )
@@ -553,3 +554,45 @@ def test_dropped_keys_non_mapping_side_returns_empty():
 
 def test_dropped_keys_unparseable_side_returns_empty():
     assert dropped_top_level_keys("test_command: [x\n", "test_command: pytest\n") == []
+
+
+# --- spec_intends_key_removal ----------------------------------------------
+
+
+def test_spec_intent_named_removal_is_true():
+    # "remove the `extra_sandbox_packages` block" — the exact remediation
+    # pattern the config guard must licence.
+    spec = "Remove the `extra_sandbox_packages` block from config."
+    assert spec_intends_key_removal(spec, "extra_sandbox_packages") is True
+
+
+def test_spec_intent_delete_verb_variants():
+    for verb in ("remove", "deleting", "drop", "removal of"):
+        spec = f"The remediation {verb} the `smoke_paths` key."
+        assert spec_intends_key_removal(spec, "smoke_paths") is True
+
+
+def test_spec_intent_plain_mention_is_false():
+    # Mentioning the key without a removal verb must NOT licence dropping it.
+    assert (
+        spec_intends_key_removal("Add extra_sandbox_packages", "extra_sandbox_packages")
+        is False
+    )
+    assert (
+        spec_intends_key_removal(
+            "config has extra_sandbox_packages", "extra_sandbox_packages"
+        )
+        is False
+    )
+
+
+def test_spec_intent_unrelated_key_is_false():
+    # Spec licences removing one key; a different dropped key stays blocked.
+    spec = "Remove the `extra_sandbox_packages` block."
+    assert spec_intends_key_removal(spec, "extra_sandbox_packages") is True
+    assert spec_intends_key_removal(spec, "test_command") is False
+
+
+def test_spec_intent_empty_guards():
+    assert spec_intends_key_removal("", "extra_sandbox_packages") is False
+    assert spec_intends_key_removal("remove key", "") is False
