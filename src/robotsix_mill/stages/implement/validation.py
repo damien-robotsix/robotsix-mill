@@ -486,7 +486,7 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
         # pre-existing keys, before either the empty-file_map or
         # scope-violation branches below.
         repo_settings_block = cls._guard_repo_settings_file(
-            ctx, ticket, repo_dir, branch, summary, ref_files, changed, target
+            ctx, ticket, repo_dir, branch, summary, ref_files, changed, spec, target
         )
         if repo_settings_block is not None:
             return repo_settings_block
@@ -1283,6 +1283,7 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
         summary: str,
         ref_files: list[str] | None,
         changed: list[str],
+        spec: str,
         target: str,
     ) -> _ScopeGuardrailResult | None:
         """Validate a written ``.robotsix-mill/config.yaml`` before deliver.
@@ -1291,15 +1292,19 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
         settings file.  Blocks (ESCALATE/park path — NOT a silent
         auto-revert) when the new content is invalid, or when the edit
         dropped a top-level key the base file had (the classic
-        "rewrote the whole file with just my key" clobber).  Returns
-        ``None`` — no interference — when the file is valid and drops no
-        keys, or when the pass never touched it.
+        "rewrote the whole file with just my key" clobber).  A key whose
+        removal the driving *spec* explicitly names as to-be-dropped is
+        permitted (deliberate key deletion); any other key loss fails
+        closed.  Returns ``None`` — no interference — when the file is
+        valid and drops no unlicensed keys, or when the pass never
+        touched it.
         """
         if _REPO_SETTINGS_FILE not in changed:
             return None
 
         from ...config.repo_settings import (
             dropped_top_level_keys,
+            spec_intends_key_removal,
             validate_repo_settings_text,
         )
 
@@ -1348,6 +1353,12 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
             dropped = sorted(base_data.keys()) if isinstance(base_data, dict) else []
         else:
             dropped = dropped_top_level_keys(base_text, new_text)
+
+        # Permit removal of keys the driving spec explicitly names as
+        # to-be-dropped (deliberate key deletion); fail closed on any
+        # other key loss, which is the accidental wholesale-rewrite
+        # clobber this guard exists to catch.
+        dropped = [k for k in dropped if not spec_intends_key_removal(spec, k)]
 
         if not problems and not dropped:
             return None

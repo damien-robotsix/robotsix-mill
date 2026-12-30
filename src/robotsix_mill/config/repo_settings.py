@@ -27,6 +27,7 @@ returns ``None`` rather than raising.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -147,6 +148,35 @@ def dropped_top_level_keys(base_text: str, new_text: str) -> list[str]:
     if base_keys is None or new_keys is None:
         return []
     return sorted(base_keys - new_keys)
+
+
+_SPEC_REMOVE_VERB = re.compile(
+    r"\b(?:remove|removing|removal|delete|deleting|deletion|drop|dropping)\b",
+    re.IGNORECASE,
+)
+
+
+def spec_intends_key_removal(spec: str, key: str) -> bool:
+    """Return True when *spec* explicitly names *key* as a top-level key
+    to be removed from ``.robotsix-mill/config.yaml``.
+
+    Lets the write-path guard distinguish an accidental wholesale-rewrite
+    clobber (the spec never mentions the lost key) from a deliberate,
+    spec-driven key deletion (the spec names the key next to a removal
+    verb, e.g. "remove the ``extra_sandbox_packages`` block").  The check
+    is a conservative window heuristic — the key must appear within a
+    short window of a removal verb — so it fails closed: an unrelated
+    spec that merely mentions a key elsewhere does not licence dropping
+    it.  Pure — never touches the filesystem and never raises.
+    """
+    if not spec or not key:
+        return False
+    key_pat = re.compile(r"`?" + re.escape(key) + r"`?")
+    for match in _SPEC_REMOVE_VERB.finditer(spec):
+        window = spec[max(0, match.start() - 80) : match.end() + 80]
+        if key_pat.search(window):
+            return True
+    return False
 
 
 def load_repo_test_command(repo_dir: Path | None) -> str | None:
