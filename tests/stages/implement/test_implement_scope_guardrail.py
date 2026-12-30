@@ -2660,6 +2660,71 @@ def test_stray_file_gate_auto_accepts_pytest_test_companion(
     )
 
 
+def test_stray_file_gate_auto_accepts_test_gap_test_file(
+    ctx_factory, tmp_path, monkeypatch
+):
+    """test_gap shape (the robotsix-board gap): a ``test_gap``-source
+    ticket prescribes ADDING unit tests but cannot pre-enumerate the exact
+    test path its implementer writes, so the net-new test file is
+    auto-accepted — gate notice, no BLOCK, no scope-triage LLM — exactly
+    like the extracted lib module beside it."""
+    remote = make_bare_repo(tmp_path)
+    ctx = ctx_factory(forge_remote_url=remote, test_command="true")
+
+    from robotsix_mill.core.models import SourceKind
+
+    t = ctx.service.create(
+        "Add unit tests for npm-audit-keys.js",
+        "Extract the pure logic and add unit tests.",
+        source=SourceKind.TEST_GAP,
+    )
+    ctx.service.transition(t.id, State.READY)
+    t = ctx.service.get(t.id)
+    _write_file_map(ctx, t, "a.txt")
+
+    repo = ctx.service.workspace(t).dir / "repo"
+    _clone_repo_to(ctx, remote, repo)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "npm-audit-keys.test.js").write_text("test('x', () => {});\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "wip test-gap deliverable")
+
+    import robotsix_mill.agents.scope_triage as scope_triage_mod
+
+    monkeypatch.setattr(
+        scope_triage_mod,
+        "run_scope_triage_agent",
+        lambda **_k: (_ for _ in ()).throw(
+            AssertionError(
+                "auto-accepted test_gap deliverable must not reach scope-triage"
+            )
+        ),
+    )
+
+    result = ImplementStage._run_scope_guardrail(
+        ctx,
+        t,
+        repo,
+        f"mill/{t.id}",
+        summary="agent summary",
+        ref_files=None,
+        file_map={"a.txt"},
+        settings=ctx.settings,
+        spec="Add unit tests for npm-audit-keys.js.",
+        current_feedback=None,
+    )
+
+    assert result.action == "skip_iteration"
+    assert result.outcome is None
+    assert (repo / "tests" / "npm-audit-keys.test.js").exists()
+    notes = [ev.note for ev in ctx.service.history(t.id) if ev.note]
+    assert any(
+        "stray-file gate: auto-accepted as in-scope" in n
+        and "npm-audit-keys.test.js" in n
+        for n in notes
+    )
+
+
 def test_stray_file_gate_auto_accepts_repo_convention_test_name(
     ctx_factory, tmp_path, monkeypatch
 ):
