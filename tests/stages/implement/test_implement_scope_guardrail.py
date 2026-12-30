@@ -367,6 +367,157 @@ def test_stray_file_gate_fires_with_empty_file_map(ctx_factory, tmp_path):
     assert not (repo / "none").exists()
 
 
+def test_stray_file_gate_blesses_new_stage_module_for_deterministic_check(
+    ctx_factory, tmp_path
+):
+    """A deterministic-check draft from a drafting fast-path source names a
+    behaviour ("add a check in ci_fix that …", "verify X before
+    auto-approving"), not a file path, so the refine fast-path writes an
+    EMPTY file_map and the implementer's NEW mill-stage source module (plus
+    its tests/ mirror) lands outside ticket scope.  The gate must bless it
+    — otherwise a fully-automatable proposal BLOCKs for human review
+    (observed: 3aca / 46c4 / 373b all BLOCKed on exactly this)."""
+    remote = make_bare_repo(tmp_path)
+    ctx = ctx_factory(forge_remote_url=remote, test_command="true")
+    from robotsix_mill.core.models import SourceKind
+    from robotsix_mill.core.states import State
+
+    t = ctx.service.create(
+        "add a check in ci_fix that escalates a recurring fingerprint",
+        description="verify the fingerprint before auto-approving",
+        source=SourceKind.AUDIT,
+    )
+    ctx.service.transition(t.id, State.READY)
+    t = ctx.service.get(t.id)
+
+    repo = ctx.service.workspace(t).dir / "repo"
+    _clone_repo_to(ctx, remote, repo)
+    (repo / "src/robotsix_mill/stages/implement").mkdir(parents=True)
+    (repo / "src/robotsix_mill/stages/implement/modules_claim.py").write_text(
+        "def check():\n    return True\n"
+    )
+    (repo / "tests/stages/implement").mkdir(parents=True)
+    (repo / "tests/stages/implement/test_modules_claim.py").write_text(
+        "def test_check():\n    assert True\n"
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "wip deterministic check")
+
+    result = ImplementStage._run_scope_guardrail(
+        ctx,
+        t,
+        repo,
+        f"mill/{t.id}",
+        summary="agent summary",
+        ref_files=None,
+        file_map=None,
+        settings=ctx.settings,
+        spec="",
+        current_feedback=None,
+    )
+
+    # Neither a stray-file-gate BLOCK nor a human scope-triage EXPAND:
+    # the blessed module is folded in as in-scope and kept on disk.
+    assert result.action == "skip_iteration", (
+        f"action={result.action} outcome={result.outcome}"
+    )
+    assert (repo / "src/robotsix_mill/stages/implement/modules_claim.py").exists()
+    assert (repo / "tests/stages/implement/test_modules_claim.py").exists()
+    notes = [ev.note for ev in ctx.service.history(t.id) if ev.note]
+    assert any("deterministic-check stage module" in n for n in notes)
+
+
+def test_stray_file_gate_still_blocks_new_stage_module_for_other_ticket(
+    ctx_factory, tmp_path
+):
+    """The bless is scoped to deterministic-check drafting sources: a new
+    mill-stage source module on a NON-drafting ticket (e.g. a manual/user
+    ticket) remains a stray and BLOCKs — the gate must not go silent for
+    ordinary tickets."""
+    remote = make_bare_repo(tmp_path)
+    ctx = ctx_factory(forge_remote_url=remote, test_command="true")
+    t = _ticket(ctx)  # default source=user
+
+    repo = ctx.service.workspace(t).dir / "repo"
+    _clone_repo_to(ctx, remote, repo)
+    (repo / "src/robotsix_mill/stages/implement").mkdir(parents=True)
+    (repo / "src/robotsix_mill/stages/implement/modules_claim.py").write_text(
+        "def check():\n    return True\n"
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "wip")
+
+    result = ImplementStage._run_scope_guardrail(
+        ctx,
+        t,
+        repo,
+        f"mill/{t.id}",
+        summary="agent summary",
+        ref_files=None,
+        file_map=None,
+        settings=ctx.settings,
+        spec="",
+        current_feedback=None,
+    )
+
+    assert result.action == "return"
+    assert result.outcome is not None
+    assert result.outcome.next_state is State.BLOCKED
+    assert "modules_claim.py" in result.outcome.note
+
+
+def test_stray_file_gate_envelope_still_sweeps_blessed_stage_module(
+    ctx_factory, tmp_path
+):
+    """Blessing a stage module must not open the leak hole: a blessed path
+    whose content carries the mill-state envelope is still a state blob and
+    is deleted, never delivered."""
+    remote = make_bare_repo(tmp_path)
+    ctx = ctx_factory(forge_remote_url=remote, test_command="true")
+    from robotsix_mill.core.models import SourceKind
+    from robotsix_mill.core.states import State
+
+    t = ctx.service.create(
+        "add a deterministic check",
+        description="verify before auto-approving",
+        source=SourceKind.AUDIT,
+    )
+    ctx.service.transition(t.id, State.READY)
+    t = ctx.service.get(t.id)
+
+    repo = ctx.service.workspace(t).dir / "repo"
+    _clone_repo_to(ctx, remote, repo)
+    (repo / "src/robotsix_mill/stages").mkdir(parents=True)
+    (repo / "src/robotsix_mill/stages/leak.py").write_text(
+        json.dumps(
+            {
+                "summary": "s",
+                "updated_memory": "m",
+                "reference_files": ["r"],
+                "no_change_needed": False,
+            }
+        )
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "wip leak")
+
+    result = ImplementStage._run_scope_guardrail(
+        ctx,
+        t,
+        repo,
+        f"mill/{t.id}",
+        summary="agent summary",
+        ref_files=None,
+        file_map=None,
+        settings=ctx.settings,
+        spec="",
+        current_feedback=None,
+    )
+
+    assert result.action == "skip_iteration"
+    assert not (repo / "src/robotsix_mill/stages/leak.py").exists()
+
+
 def test_stray_file_gate_blocks_resumed_committed_stray(ctx_factory, tmp_path):
     """A stray committed by a PRIOR pass (only in HEAD vs the merge base)
     is caught and removed on the resumed pass; the staged deletion lands
