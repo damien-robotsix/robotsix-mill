@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any
 
 from .. import sandbox
 from ..runtime.tracing import trace_stage
-from .fs_tools import _parse_file_read_cmd
 
 if TYPE_CHECKING:
     from .fs_tools import _FsToolState
@@ -342,6 +341,12 @@ def _build_shell_tools(state: _FsToolState) -> list[Any]:
         # -- file-read dedup: refuse sed/cat/awk/head/tail re-reads of ----
         # -- already-served file content (the agent is circumventing the   --
         # -- read_file dedup guard by reading through a shell command).    --
+        # Imported lazily (not at module level) to break the fs_tools <->
+        # fs_shell_tools import cycle: fs_tools pulls this module back at
+        # the bottom of its own module body, so this module must not import
+        # fs_tools at top level or the definitions are not yet available.
+        from .fs_tools import _parse_file_read_cmd
+
         _read_cmd = _parse_file_read_cmd(command)
         if _read_cmd is not None:
             raw_path, cmd_offset, cmd_limit = _read_cmd

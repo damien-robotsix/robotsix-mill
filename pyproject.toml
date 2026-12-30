@@ -325,6 +325,10 @@ convention = "google"
 "src/robotsix_mill/agents/consult_expert.py" = ["C901"]
 "src/robotsix_mill/agents/coordinating.py" = ["C901"]
 "src/robotsix_mill/agents/fs_tools.py" = ["C901", "S112"]
+# fs_shell_tools.py holds the shell-op cluster split out of fs_tools.py;
+# its run_command/parallel_commands/_build_shell_tools/full_suite_pytest_segment
+# closures are the same pre-existing high-complexity functions moved verbatim.
+"src/robotsix_mill/agents/fs_shell_tools.py" = ["C901"]
 "src/robotsix_mill/agents/openrouter_cost.py" = ["C901"]
 "src/robotsix_mill/agents/read_ticket.py" = ["C901"]
 "src/robotsix_mill/agents/report_issue.py" = ["C901"]
