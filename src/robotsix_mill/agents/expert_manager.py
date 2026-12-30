@@ -11,7 +11,7 @@ Usage::
 
     mgr = ExpertManager(settings, repo_dir)
     defs = mgr.load_definitions()          # {domain: ExpertDefinition}
-    py_agent = mgr.create_expert(defs["python-backend"])
+    py_agent = mgr.create_expert(defs["python-backend"], output_type=str)
     # ... later ...
     mgr.close_all()
 """
@@ -84,7 +84,7 @@ class ExpertManager:
         self,
         definition: ExpertDefinition,
         *,
-        output_type: Any = None,
+        output_type: Any,
         memory_text: str = "",
     ) -> AgentHandle:
         """Build (or retrieve a cached) pydantic-ai agent for *definition*.
@@ -109,11 +109,8 @@ class ExpertManager:
 
         Model: resolved from ``definition.level`` (default level 2).
 
-        ``output_type`` — when non-None, forwarded to ``build_agent`` so
-        the expert returns structured output (e.g. ``PromptedOutput
-        (ImplementResult)``). When ``None`` (default), preserves the
-        existing ``str``-output behaviour for back-compat with callers
-        that don't expect structured output.
+        ``output_type`` — the required structured-output type forwarded
+        to ``build_agent`` (e.g. ``PromptedOutput (ImplementResult)``).
 
         ``memory_text`` — when non-empty, appended to the system prompt
         inside a ``<memory>…</memory>`` block so the expert can read its
@@ -147,8 +144,7 @@ class ExpertManager:
             "skills": definition.skills,
             "name": f"expert:{definition.domain}",
         }
-        if output_type is not None:
-            build_kwargs["output_type"] = output_type
+        build_kwargs["output_type"] = output_type
 
         agent = build_agent(self._settings, **build_kwargs)
 

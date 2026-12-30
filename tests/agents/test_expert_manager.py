@@ -123,7 +123,7 @@ def test_create_expert_builds_agent(monkeypatch):
         tools=["explore", "read_file", "list_dir", "run_command"],
     )
 
-    result = mgr.create_expert(definition)
+    result = mgr.create_expert(definition, output_type=str)
 
     # Verify returned handle.
     assert result is state["handle"]
@@ -155,7 +155,7 @@ def test_create_expert_minimal_tools(monkeypatch):
         tools=["read_file", "write_file"],
     )
 
-    mgr.create_expert(definition)
+    mgr.create_expert(definition, output_type=str)
 
     kwargs = state["captured"][0]
     tool_names = {t.__name__ for t in kwargs["tools"]}
@@ -179,7 +179,7 @@ def test_create_expert_default_tools(monkeypatch):
         # default tools = ["explore", "read_file", "list_dir"]
     )
 
-    mgr.create_expert(definition)
+    mgr.create_expert(definition, output_type=str)
 
     kwargs = state["captured"][0]
     tool_names = {t.__name__ for t in kwargs["tools"]}
@@ -202,8 +202,8 @@ def test_create_expert_caches_by_domain(monkeypatch):
     mgr = ExpertManager(settings, Path("/tmp/test-repo"))
 
     definition = _make_definition(domain="cached")
-    h1 = mgr.create_expert(definition)
-    h2 = mgr.create_expert(definition)
+    h1 = mgr.create_expert(definition, output_type=str)
+    h2 = mgr.create_expert(definition, output_type=str)
 
     assert h1 is h2
     assert len(state["captured"]) == 1
@@ -223,8 +223,8 @@ def test_create_expert_different_definitions_same_domain(monkeypatch):
     d1 = _make_definition(domain="shared", system_prompt="first")
     d2 = _make_definition(domain="shared", system_prompt="second")
 
-    h1 = mgr.create_expert(d1)
-    h2 = mgr.create_expert(d2)
+    h1 = mgr.create_expert(d1, output_type=str)
+    h2 = mgr.create_expert(d2, output_type=str)
 
     assert h1 is h2
     assert len(state["captured"]) == 1
@@ -249,8 +249,8 @@ def test_create_expert_different_domains(monkeypatch):
     d_a = _make_definition(domain="domain-a", system_prompt="A")
     d_b = _make_definition(domain="domain-b", system_prompt="B")
 
-    h_a = mgr.create_expert(d_a)
-    h_b = mgr.create_expert(d_b)
+    h_a = mgr.create_expert(d_a, output_type=str)
+    h_b = mgr.create_expert(d_b, output_type=str)
 
     assert h_a is not h_b
     assert len(state["captured"]) == 2
@@ -287,7 +287,7 @@ def test_get_expert_returns_cached(monkeypatch):
     mgr = ExpertManager(settings, Path("/tmp/test-repo"))
 
     definition = _make_definition(domain="cached")
-    h = mgr.create_expert(definition)
+    h = mgr.create_expert(definition, output_type=str)
 
     assert mgr.get_expert("cached") is h
 
@@ -321,7 +321,7 @@ def test_remove_expert_closes_and_uncaches(monkeypatch):
     mgr = ExpertManager(settings, Path("/tmp/test-repo"))
 
     definition = _make_definition(domain="to-remove")
-    h = mgr.create_expert(definition)
+    h = mgr.create_expert(definition, output_type=str)
 
     assert mgr.get_expert("to-remove") is h
     assert not h.closed
@@ -361,8 +361,8 @@ def test_close_all_closes_everything(monkeypatch):
 
     d_a = _make_definition(domain="a")
     d_b = _make_definition(domain="b")
-    h_a = mgr.create_expert(d_a)
-    h_b = mgr.create_expert(d_b)
+    h_a = mgr.create_expert(d_a, output_type=str)
+    h_b = mgr.create_expert(d_b, output_type=str)
 
     assert not h_a.closed
     assert not h_b.closed
@@ -494,7 +494,7 @@ def test_level_default_field(monkeypatch):
 
     # Don't pass level — rely on ExpertDefinition default (2).
     definition = _make_definition()
-    mgr.create_expert(definition)
+    mgr.create_expert(definition, output_type=str)
 
     assert state["captured"][0]["level"] == 2
 
@@ -510,7 +510,7 @@ def test_level_explicit(monkeypatch):
     mgr = ExpertManager(settings, Path("/tmp/test-repo"))
 
     definition = _make_definition(level=3)
-    mgr.create_expert(definition)
+    mgr.create_expert(definition, output_type=str)
 
     assert state["captured"][0]["level"] == 3
 
@@ -529,7 +529,7 @@ def test_remove_expert_calls_safe_close(monkeypatch):
     mgr = ExpertManager(settings, Path("/tmp/test-repo"))
 
     definition = _make_definition(domain="close-test")
-    h = mgr.create_expert(definition)
+    h = mgr.create_expert(definition, output_type=str)
 
     assert not h.closed
     mgr.remove_expert("close-test")
@@ -549,7 +549,7 @@ def test_close_all_calls_safe_close_on_each(monkeypatch):
     handles = []
     for domain in ("x", "y", "z"):
         d = _make_definition(domain=domain)
-        h = mgr.create_expert(d)
+        h = mgr.create_expert(d, output_type=str)
         handles.append(h)
         assert not h.closed
 
@@ -581,22 +581,6 @@ def test_create_expert_with_output_type(monkeypatch):
     assert state["captured"][0].get("output_type") is StructuredOutput
 
 
-def test_create_expert_without_output_type_omits_kwarg(monkeypatch):
-    """When ``output_type=None`` (default), the kwarg is NOT passed to
-    build_agent — preserves build_agent's own default (``str``)."""
-    from robotsix_mill.agents.expert_manager import ExpertManager
-
-    state = _patch_build_agent(monkeypatch)
-    _patch_build_fs_tools(monkeypatch)
-
-    settings = Settings()
-    mgr = ExpertManager(settings, Path("/tmp/test-repo"))
-    d = _make_definition()
-    mgr.create_expert(d)
-
-    assert "output_type" not in state["captured"][0]
-
-
 def test_create_expert_with_memory_text(monkeypatch):
     """Non-empty memory_text is appended to system_prompt inside a
     <memory> block."""
@@ -608,7 +592,7 @@ def test_create_expert_with_memory_text(monkeypatch):
     settings = Settings()
     mgr = ExpertManager(settings, Path("/tmp/test-repo"))
     d = _make_definition(system_prompt="You are X.")
-    mgr.create_expert(d, memory_text="prior insight: foo")
+    mgr.create_expert(d, output_type=str, memory_text="prior insight: foo")
 
     sp = state["captured"][0]["system_prompt"]
     assert sp.startswith("You are X.")
@@ -627,7 +611,7 @@ def test_create_expert_without_memory_text(monkeypatch):
     settings = Settings()
     mgr = ExpertManager(settings, Path("/tmp/test-repo"))
     d = _make_definition(system_prompt="You are X.")
-    mgr.create_expert(d)
+    mgr.create_expert(d, output_type=str)
 
     sp = state["captured"][0]["system_prompt"]
     assert sp == "You are X."
