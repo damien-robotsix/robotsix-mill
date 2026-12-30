@@ -566,6 +566,26 @@ def test_dockerfile_bakes_in_dart_sdk():
     assert "dart --version" in dockerfile
 
 
+def test_dockerfile_bakes_in_fnm():
+    """The sandbox image must bake in fnm (Fast Node Manager) so the
+    implement/ci_fix agent can self-provision the Node major its repo
+    declares (`.nvmrc` / engines) instead of being stuck on the baked
+    Node 20.19.2 — repos whose real toolchain is a newer major otherwise
+    can't run `npm ci` / `npm test` / `npm run build` in-sandbox. The
+    fnm binary is fetched at BUILD time (full host network) and its SHA256
+    verified. Asserted against the Dockerfile text so it's testable
+    without a Docker daemon or network."""
+    dockerfile = (
+        Path(__file__).resolve().parents[2] / "sandbox" / "Dockerfile"
+    ).read_text(encoding="utf-8")
+    assert "ARG FNM_VERSION=" in dockerfile
+    assert "Schniz/fnm" in dockerfile
+    assert "fnm-linux.zip" in dockerfile
+    assert "sha256sum -c" in dockerfile
+    assert "/usr/local/bin/fnm" in dockerfile
+    assert "fnm --version" in dockerfile
+
+
 def test_dockerfile_bakes_in_workflow_linters_and_uvx():
     """Image smoke (text-level, no daemon): actionlint and zizmor are baked
     in at exact pins matching CI's lint-workflows gate, actionlint is
@@ -652,6 +672,118 @@ def test_run_puts_pinned_uv_on_path(tmp_path, monkeypatch):
     cmd = seen["argv"][-1]
     assert cmd.startswith(PATH_EXPORT + '_mu_t="/tmp/.mill-uv/0.12.19"; ')
     assert cmd.endswith("uv --version")
+
+
+# ── Node runtime self-provisioning (fnm) ─────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({".nvmrc": "22\n"}, "22"),
+        ({".nvmrc": "v22.14.0\n"}, "22.14.0"),
+        ({".nvmrc": "lts/*\n"}, "lts/*"),
+        ({".nvmrc": "lts/jod\n"}, "lts/jod"),
+        ({"package.json": '{"engines":{"node":">=20.19"}}\n'}, "20"),
+        ({"package.json": '{"engines":{"node":"^22.19.2"}}\n'}, "22"),
+        ({"package.json": '{"engines":{"node":">=22.19 <23"}}\n'}, "22"),
+        ({"package.json": '{"engines":{"node":"*"}}\n'}, None),
+        (
+            {
+                "package-lock.json": (
+                    '{"packages":{"node_modules/undici":'
+                    '{"engines":{"node":">=22.19"}}}}\n'
+                )
+            },
+            "22",
+        ),
+        ({}, None),
+    ],
+)
+def test_node_version_spec(tmp_path, files, expected):
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+    assert sandbox._node_version_spec(tmp_path) == expected
+
+
+def test_node_version_spec_nvmrc_wins_over_manifests(tmp_path):
+    """.nvmrc is the single source of truth even when package.json declares
+    a different (lower) major."""
+    (tmp_path / ".nvmrc").write_text("22\n")
+    (tmp_path / "package.json").write_text('{"engines":{"node":">=20"}}\n')
+    assert sandbox._node_version_spec(tmp_path) == "22"
+
+
+def test_node_version_spec_max_major_across_manifests(tmp_path):
+    """The highest lower-bound major across package.json and the lockfile
+    dependency tree wins."""
+    (tmp_path / "package.json").write_text('{"engines":{"node":">=18"}}\n')
+    (tmp_path / "package-lock.json").write_text(
+        '{"packages":{"node_modules/undici":{"engines":{"node":">=22.19"}}}}'
+    )
+    assert sandbox._node_version_spec(tmp_path) == "22"
+
+
+def test_node_pin_prefix_provisions_with_egress(tmp_path):
+    (tmp_path / ".nvmrc").write_text("22\n")
+    s = _settings(tmp_path, sandbox_proxy_url="http://sandbox-proxy:8888")
+    prefix = sandbox._node_pin_prefix(tmp_path, s, "/sbxcache")
+    assert 'FNM_DIR="/sbxcache/fnm"' in prefix
+    assert 'fnm install "22"' in prefix
+    assert 'export PATH="$_fnm_bin:$PATH"' in prefix
+
+
+def test_node_pin_prefix_no_download_without_egress(tmp_path):
+    """No egress → no `fnm install` download attempted, but an already
+    cached install still gets its bin dir prepended to PATH."""
+    (tmp_path / ".nvmrc").write_text("22\n")
+    s = _settings(tmp_path, sandbox_proxy_url="")
+    prefix = sandbox._node_pin_prefix(tmp_path, s, None)
+    assert 'FNM_DIR="/tmp/.mill-fnm"' in prefix
+    assert "fnm install" not in prefix
+    assert 'export PATH="$_fnm_bin:$PATH"' in prefix
+
+
+def test_node_pin_prefix_empty_without_node_project(tmp_path):
+    s = _settings(tmp_path, sandbox_proxy_url="http://sandbox-proxy:8888")
+    assert sandbox._node_pin_prefix(tmp_path, s, "/sbxcache") == ""
+
+
+def test_node_pin_prefix_warns_when_fnm_absent():
+    """An image without fnm (older) must degrade with a warning, never
+    crash — identical warn-and-continue contract to _uv_pin_prefix."""
+    # The emitted shell snippet carries a `command -v fnm` guard and a
+    # WARNING line, so a missing fnm can never fail the command.
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        repo = Path(d)
+        (repo / ".nvmrc").write_text("22\n")
+        s = _settings(repo, sandbox_proxy_url="")
+        prefix = sandbox._node_pin_prefix(repo, s, "/sbxcache")
+    assert "command -v fnm" in prefix
+    assert "fnm not found" in prefix
+    assert "WARNING:" in prefix
+
+
+def test_run_puts_pinned_node_on_path(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".nvmrc").write_text("22\n")
+    s = _settings(tmp_path, sandbox_proxy_url="", sandbox_package_cache=False)
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0, stdout=b"ok", stderr=b"")
+
+    monkeypatch.setattr(sandbox, "_repo_mount", lambda repo_dir, settings: [])
+    monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+    sandbox.run("npm ci", repo_dir=repo, settings=s)
+    cmd = seen["argv"][-1]
+    # PATH export first, then the fnm prefix, before the user command.
+    assert cmd.startswith(PATH_EXPORT + 'export FNM_DIR="/tmp/.mill-fnm"; ')
+    assert cmd.endswith("npm ci")
 
 
 # ── extra sandbox packages ────────────────────────────────────────────

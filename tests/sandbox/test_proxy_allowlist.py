@@ -59,6 +59,18 @@ def test_allowlist_covers_every_host_uv_lock_needs():
         )
 
 
+def test_allowlist_covers_node_runtime_provisioning():
+    """``fnm install`` downloads prebuilt Node tarballs from
+    nodejs.org/dist at runtime inside the egress-filtered sandbox, so the
+    allowlist must permit it — otherwise Node self-provisioning can never
+    download a repo's declared major."""
+    patterns = _allowlist_patterns()
+    assert r"(^|\.)nodejs\.org$" in patterns, (
+        "egress allowlist is missing nodejs.org — fnm cannot download a "
+        "repo's declared Node runtime, re-opening the Node-gate blocker"
+    )
+
+
 def test_allowlist_denies_non_registry_hosts():
     """Deny-by-default: hosts outside the allowlist are refused."""
     patterns = _allowlist_patterns()

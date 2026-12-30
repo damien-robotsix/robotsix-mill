@@ -8,6 +8,8 @@
 (^|\.)pythonhosted\.org$
 # Node package installs (npm):
 (^|\.)npmjs\.org$
+# Node runtime provisioning (fnm downloads from nodejs.org/dist):
+(^|\.)nodejs\.org$
 # Git operations + release/asset downloads on GitHub:
 (^|\.)github\.com$
 (^|\.)githubusercontent\.com$

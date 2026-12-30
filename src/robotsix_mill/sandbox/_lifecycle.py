@@ -79,6 +79,7 @@ def _run_impl(
         _build_extra_packages_prefix,
         _cache_mount,
         _maybe_install_prefix,
+        _node_pin_prefix,
         _repo_mount,
         _sandbox_slot,
         _truncate,
@@ -244,10 +245,14 @@ def _run_impl(
     # command alike.
     # The repo's pinned uv (required-version / .uv-version) goes first on
     # PATH right after, so the project install and the command both run it
-    # instead of tripping uv's version check (see _uv_pin_prefix).
+    # instead of tripping uv's version check (see _uv_pin_prefix). The
+    # repo's declared Node runtime (fnm-provisioned) follows, so npm gates
+    # run the repo's Node major rather than the baked 20.x (see
+    # _node_pin_prefix). A Python-only repo contributes "" for both.
     effective_command = (
         'export PATH="$HOME/.local/bin:/tmp/.local/bin:$PATH"; '
         + _uv_pin_prefix(repo_dir, settings, _CACHE_TARGET if cache_argv else None)
+        + _node_pin_prefix(repo_dir, settings, _CACHE_TARGET if cache_argv else None)
         + effective_command
     )
 
