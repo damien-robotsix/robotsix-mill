@@ -399,6 +399,58 @@ def _is_deterministic_check_ticket(ticket: Ticket, spec: str) -> bool:
     return "src/robotsix_mill/stages" in text
 
 
+def _is_test_gap_ticket(ticket: Ticket, spec: str) -> bool:
+    """True when *ticket* is a ``test_gap``-source (or test-adding) proposal.
+
+    A ``test_gap`` draft prescribes ADDING unit tests but cannot
+    pre-enumerate the exact test path the implementer will write (the
+    extraction strategy decides the module/test layout), so a net-new test
+    file is the deliverable, not a stray.  The ``source`` field is the
+    canonical signal; the narrow body-name fallback catches a hand-filed
+    "add tests for X" ticket that never passed through the ``test_gap``
+    runner.
+    """
+    if str(getattr(ticket, "source", "") or "") == "test_gap":
+        return True
+    text = f"{getattr(ticket, 'title', '') or ''}\n\n{spec}".lower()
+    return (
+        "add unit test" in text
+        or "add test coverage" in text
+        or "write a test" in text
+        or "add tests for" in text
+    )
+
+
+def _is_test_gap_deliverable(path: str) -> bool:
+    """True when *path* is a test file a ``test_gap`` proposal would write.
+
+    Deterministic proxy for "a net-new test deliverable": the path lives
+    under the repo's ``tests/`` tree, or its basename carries a test-file
+    shape (``test_*`` prefix, or a ``.test.js`` / ``.spec.js``-style
+    suffix).  Named strictly on shape so an unrelated stray can never ride
+    in as a "test"; the envelope backstop below still sweeps a test-shaped
+    file whose content carries the mill-state envelope.
+    """
+    name = path.rsplit("/", 1)[-1]
+    return (
+        path.startswith("tests/")
+        or name.startswith("test_")
+        or name.endswith(
+            (
+                ".test.js",
+                ".test.ts",
+                ".test.tsx",
+                ".test.jsx",
+                ".test.mjs",
+                ".test.cjs",
+                ".spec.js",
+                ".spec.ts",
+                ".spec.tsx",
+            )
+        )
+    )
+
+
 class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStageBase):
     """Pre-agent gating and scope enforcement for :class:`ImplementStage`."""
 
@@ -841,7 +893,12 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
         # obviously the ticket's own work — a pytest-discovered test
         # companion named after a ticket feature, or a non-test deliverable
         # the ticket body prescribes/describes (see
-        # ``_is_natural_deliverable``).  Auto-accepted as in-scope: they
+        # ``_is_natural_deliverable``).  A ``test_gap``-source ticket adds
+        # the same way but can never pre-enumerate the exact test path its
+        # implementer will write, so ANY net-new test-shaped file
+        # (``tests/**``, ``test_*``, ``*.test.js``) is auto-accepted as its
+        # deliverable too (see ``_is_test_gap_ticket`` /
+        # ``_is_test_gap_deliverable``).  Auto-accepted as in-scope: they
         # neither BLOCK nor reach the scope-triage LLM.  They are still
         # swept by the envelope backstop below, so a leaked state blob can
         # never ride in as a "deliverable".
@@ -854,7 +911,10 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
             and not _is_scope_covered(f)
             and not _is_allowed(f)
             and not cls._is_cleanup_owned_file(repo_dir, f)
-            and _is_natural_deliverable(pytest_files, title, spec, f)
+            and (
+                _is_natural_deliverable(pytest_files, title, spec, f)
+                or (_is_test_gap_ticket(ticket, spec) and _is_test_gap_deliverable(f))
+            )
         ]
         natural_set = set(natural)
         strays = [
