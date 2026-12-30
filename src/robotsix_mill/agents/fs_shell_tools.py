@@ -12,14 +12,13 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from typing import TYPE_CHECKING, Any
+import threading
+from pathlib import Path
+from typing import Any
 
 from .. import sandbox
+from ..config import Settings
 from ..runtime.tracing import trace_stage
-
-if TYPE_CHECKING:
-    from .fs_tools import _FsToolState
-
 
 _PYTEST_TARGETED_FLAGS = frozenset(
     {
@@ -189,6 +188,145 @@ _NOT_FOUND_RE = re.compile(
 )
 
 
+def _parse_file_read_cmd(command: str) -> tuple[str, int, int | None] | None:
+    """Parse shell commands that re-read file content.
+
+    Returns ``(path, offset, limit)`` for recognized file-read
+    commands, or ``None`` for anything else.  ``path`` is the
+    raw (unresolved) path string from the command line.
+    """
+    stripped = command.strip()
+
+    # sed -n '<start>,<end>p' <path>  /  sed -n '<start>p' <path>
+    m = re.match(
+        r"sed\s+(?:-[a-zA-Z]+\s+)*"
+        r"['\"](\d+)(?:,(\d+|\$))?p['\"]\s+(.+)",
+        stripped,
+    )
+    if m:
+        start = int(m.group(1))
+        end_str = m.group(2)
+        path = m.group(3).strip().strip("'\"")
+        if end_str is None:
+            return (path, start, 1)
+        if end_str == "$":
+            return (path, start, None)
+        end = int(end_str)
+        if end < start:
+            return None
+        return (path, start, end - start + 1)
+
+    # cat <path>
+    m = re.match(r"cat\s+(.+)", stripped)
+    if m:
+        path = m.group(1).strip().strip("'\"")
+        return (path, 1, None)
+
+    # awk 'NR>=<start>&&NR<=<end>' <path>
+    m = re.match(
+        r"awk\s+['\"]NR>=(\d+)\s*&&\s*NR<=(\d+)['\"]\s+(.+)",
+        stripped,
+    )
+    if m:
+        start = int(m.group(1))
+        end = int(m.group(2))
+        path = m.group(3).strip().strip("'\"")
+        if end < start:
+            return None
+        return (path, start, end - start + 1)
+
+    # awk 'NR>=<start>' <path>  (from line to end)
+    m = re.match(
+        r"awk\s+['\"]NR>=(\d+)['\"]\s+(.+)",
+        stripped,
+    )
+    if m:
+        start = int(m.group(1))
+        path = m.group(2).strip().strip("'\"")
+        return (path, start, None)
+
+    # head -n <N> <path>  /  head -<N> <path>  (first N lines)
+    m = re.match(r"head\s+(?:-n\s+)?(\d+)\s+(.+)", stripped)
+    if m:
+        n = int(m.group(1))
+        path = m.group(2).strip().strip("'\"")
+        if n < 1:
+            return None
+        return (path, 1, n)
+
+    # tail -n +<N> <path>  (from line N to end)
+    m = re.match(r"tail\s+-n\s+\+(\d+)\s+(.+)", stripped)
+    if m:
+        start = int(m.group(1))
+        path = m.group(2).strip().strip("'\"")
+        return (path, start, None)
+
+    return None
+
+
+class _FsToolState:
+    """Shared, per-invocation state for the fs/shell tool closures.
+
+    One instance is created per ``build_fs_tools`` call and captured by
+    every closure the sub-builders return, so they share a single
+    file-content cache, per-path lock table, read counter, served-reads
+    accumulator and command history — the mutable state the former
+    single ``build_fs_tools`` closure held as local variables.
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        settings: Settings,
+        *,
+        extra_roots: list[Path] | None,
+        sandbox_image: str | None,
+        read_file_max_calls: int | None,
+        write_blocked_prefixes: list[str] | None,
+        explore_served_files: set[str] | None,
+    ) -> None:
+        self.root = root
+        self.settings = settings
+        self.extra_roots = extra_roots
+        self.sandbox_image = sandbox_image
+        self.read_file_max_calls = read_file_max_calls
+        self.write_blocked_prefixes = write_blocked_prefixes
+        self.explore_served_files = explore_served_files
+
+        # In-memory file-content cache shared by all closures in this
+        # build_fs_tools call.  Lifetime = one agent invocation.
+        self.file_cache: dict[Path, str] = {}
+
+        # Per-path locks serialising same-file mutations.  pydantic-ai
+        # executes the tool calls of one model response concurrently, so
+        # several edit_file calls on the SAME path can read the same
+        # pre-edit baseline and the last write silently clobbers the
+        # earlier ones — even though every call reported success.  Holding
+        # a per-path lock across each read-modify-write makes a concurrent
+        # batch of same-file edits transactional: every replacement
+        # survives, applied in call order.
+        self.file_locks: dict[Path, threading.Lock] = {}
+        self.file_locks_guard = threading.Lock()
+
+        # Per-invocation counter for read_file hard-cap enforcement.
+        # When read_file_max_calls is set, each read_file call increments
+        # this counter; calls beyond the cap return an error string.
+        self.read_file_call_count: list[int] = [0]
+
+        # Per-build accumulator of served read ranges for the closure-scoped
+        # dedup guard on the Claude-SDK (ctx=None) path.  Keyed by resolved
+        # path string (str(p.resolve())).  Each entry is a list of
+        # (offset, limit) tuples recording every successfully-served range
+        # for that path during this agent run.
+        self.served_reads: dict[str, list[tuple[int, int | None]]] = {}
+
+        # Per-build command history for run_command loop detection.
+        # Tracks every command string executed so we can refuse exact
+        # duplicates and detect when the agent is spinning on grep
+        # commands against the same file.
+        self.command_history: list[str] = []
+
+
 def missing_lint_tool_result(rc: int, out: str) -> str | None:
     """Return the structured skipped result when a linter binary is missing.
 
@@ -341,12 +479,6 @@ def _build_shell_tools(state: _FsToolState) -> list[Any]:
         # -- file-read dedup: refuse sed/cat/awk/head/tail re-reads of ----
         # -- already-served file content (the agent is circumventing the   --
         # -- read_file dedup guard by reading through a shell command).    --
-        # Imported lazily (not at module level) to break the fs_tools <->
-        # fs_shell_tools import cycle: fs_tools pulls this module back at
-        # the bottom of its own module body, so this module must not import
-        # fs_tools at top level or the definitions are not yet available.
-        from .fs_tools import _parse_file_read_cmd
-
         _read_cmd = _parse_file_read_cmd(command)
         if _read_cmd is not None:
             raw_path, cmd_offset, cmd_limit = _read_cmd
