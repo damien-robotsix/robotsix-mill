@@ -559,6 +559,181 @@ def _uv_pin_prefix(repo_dir: Path, settings: Settings, cache_target: str | None)
     )
 
 
+# Node runtime self-provisioning --------------------------------------------
+#
+# The sandbox image bakes Node 20.19.2. Repos whose real toolchain is a
+# newer major (e.g. `robotsix-ui` with `.nvmrc` = 22, whose lockfile pulls
+# `undici` with engines `>=22.19`) can't run `npm ci` / `npm test` /
+# `npm run build` against the baked 20.x. Mirroring ``_uv_pin_prefix``, we
+# provision the repo's declared Node major at runtime via `fnm` (baked
+# into the image at build time) into the shared disk cache, then prepend
+# its `bin` dir to PATH. Deterministic: `.nvmrc` is the single source of
+# truth; otherwise the highest lower-bound major across package.json /
+# package-lock.json engines is used. A repo with no Node manifests is not
+# a Node project and contributes an empty prefix (fast no-op).
+
+
+def _range_lower_major(range_str: str) -> int | None:
+    r"""Return the lower-bound major of a Node ``engines.node`` range.
+
+    Skip ``*``, empty, and upper-bound-only (``<``/``<=``) ranges;
+    otherwise take the **first** ``\d+`` token as the lower-bound major
+    (``>=22.19 <23`` → 22, ``^22.19.2`` → 22, ``>=20.19`` → 20,
+    ``22.x`` → 22). ``None`` when nothing parseable.
+    """
+    r = range_str.strip()
+    if not r or r == "*" or r.startswith("<"):
+        return None
+    m = re.search(r"\d+", r)
+    return int(m.group(0)) if m else None
+
+
+def _engines_node_majors(path: Path) -> list[int]:
+    """Lower-bound majors from a single manifest's ``engines.node``."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    eng = data.get("engines")
+    if not isinstance(eng, dict):
+        return []
+    node = eng.get("node")
+    if not isinstance(node, str):
+        return []
+    maj = _range_lower_major(node)
+    return [maj] if maj is not None else []
+
+
+def _lockfile_engines_node_majors(path: Path) -> list[int]:
+    """Lower-bound majors across ``package-lock.json``
+    ``packages[*].engines.node`` (covers the dependency tree, e.g.
+    `undici`'s ``>=22.19``).
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    packages = data.get("packages")
+    if not isinstance(packages, dict):
+        return []
+    majors: list[int] = []
+    for pkg in packages.values():
+        if not isinstance(pkg, dict):
+            continue
+        eng = pkg.get("engines")
+        if not isinstance(eng, dict):
+            continue
+        node = eng.get("node")
+        if isinstance(node, str):
+            maj = _range_lower_major(node)
+            if maj is not None:
+                majors.append(maj)
+    return majors
+
+
+def _node_nvmrc_spec(repo_dir: Path) -> str | None:
+    """Return the ``.nvmrc`` spec, or ``None`` (absent or unsupported).
+
+    Reads the first non-empty, non-``#`` line and strips a leading ``v``.
+    Accepts a bare major (``22``), a full semver (``22.14.0``),
+    ``lts/*``, or ``lts/<name>``. Any other/absent content returns
+    ``None`` so the caller falls through to the package.json fallback.
+    """
+    try:
+        lines = (repo_dir / ".nvmrc").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        content = line.strip()
+        if not content or content.startswith("#"):
+            continue
+        spec = content[1:].strip() if content.startswith("v") else content
+        if re.fullmatch(r"\d+(?:\.\d+)*", spec):
+            return spec
+        if spec == "lts/*" or re.fullmatch(r"lts/[A-Za-z]+", spec):
+            return spec
+        # First content line present but unsupported -> fall through.
+        return None
+    return None
+
+
+def _node_version_spec(repo_dir: Path) -> str | None:
+    """Return the repo's declared Node version spec, or ``None``.
+
+    Deterministic, no network. ``.nvmrc`` wins (single source of truth);
+    otherwise the **highest** lower-bound major across ``package.json``
+    ``engines.node`` and ``package-lock.json`` ``packages[*].engines.node``
+    is returned as a bare-major string. ``None`` when the repo is not a
+    Node project.
+    """
+    nvmrc = _node_nvmrc_spec(repo_dir)
+    if nvmrc is not None:
+        return nvmrc
+    majors: list[int] = []
+    majors += _engines_node_majors(repo_dir / "package.json")
+    majors += _lockfile_engines_node_majors(repo_dir / "package-lock.json")
+    return str(max(majors)) if majors else None
+
+
+def _node_spec_major(spec: str) -> str | None:
+    """Leading major of a Node spec (for bin-dir matching), or ``None``
+    for ``lts/*`` / ``lts/<name>`` (which carry no bare major).
+    """
+    m = re.match(r"\d+", spec)
+    return m.group(0) if m else None
+
+
+def _node_pin_prefix(
+    repo_dir: Path, settings: Settings, cache_target: str | None
+) -> str:
+    """Shell snippet putting the repo's declared Node runtime first on
+    ``PATH`` — the Node analog of :func:`_uv_pin_prefix`.
+
+    When the repo declares a Node version (``.nvmrc`` / engines), install
+    it with ``fnm`` (baked into the image) into the shared disk cache (or
+    ``/tmp`` when the cache is off) so installed Node majors persist on the
+    disk-backed cache across commands instead of re-downloading per spawn,
+    then prepend the resolved ``node``/``npm`` bin dir to PATH so the WHOLE
+    effective command (extra-package install, project install, and the
+    user's command) runs the provisioned Node. The download is only
+    attempted with egress; without it an already-cached install is still
+    used. Returns ``""`` when the repo is not a Node project.
+
+    Warn-and-continue, identical contract to :func:`_uv_pin_prefix`: on any
+    failure (``fnm`` absent in an older image, no egress, download blocked)
+    emit a single ``WARNING:`` line naming the required Node spec and keep
+    going — the command's own exit code is preserved.
+    """
+    spec = _node_version_spec(repo_dir)
+    if spec is None:
+        return ""
+    root = f"{cache_target}/fnm" if cache_target else "/tmp/.mill-fnm"  # nosec B108 — sandbox-internal tmpfs
+    # Match the just-installed version's bin dir under $FNM_DIR/node-versions.
+    # A bare-major/semver spec pins the major (v22*); an lts spec matches any.
+    major = _node_spec_major(spec)
+    glob = (
+        f'"$FNM_DIR"/node-versions/v{major}*/installation/bin'
+        if major
+        else '"$FNM_DIR"/node-versions/v*/installation/bin'
+    )
+    fetch = ""
+    if settings.sandbox_proxy_url:
+        fetch = f'fnm install "{spec}" >/dev/null 2>&1 || true; '
+    return (
+        f'export FNM_DIR="{root}"; '
+        "if command -v fnm >/dev/null 2>&1; then "
+        f"{fetch}"
+        f'_fnm_bin="$(ls -d {glob} 2>/dev/null | sort -V | tail -n1)"; '
+        'if [ -n "$_fnm_bin" ]; then export PATH="$_fnm_bin:$PATH"; '
+        f'else echo "WARNING: could not provision Node {spec}; using baked Node 20.x" >&2; fi; '
+        f'else echo "WARNING: fnm not found; Node {spec} unprovisionable (baked Node 20.x used)" >&2; fi; '
+    )
+
+
 def _maybe_install_prefix(command: str, repo_dir: Path, settings: Settings) -> str:
     """Prepend a read-only-safe project install to *command*, if warranted.
 

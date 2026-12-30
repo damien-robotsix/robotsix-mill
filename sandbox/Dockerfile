@@ -148,3 +148,39 @@ RUN ARCH="$(dpkg --print-architecture)" \
     && chmod -R a+rx /usr/local/lib/dart/dart-sdk/bin \
     && rm /tmp/dartsdk.zip \
     && /usr/local/bin/dart --version
+
+# fnm (Fast Node Manager, github.com/Schniz/fnm — a single static Rust
+# binary, MIT) so the implement/ci_fix agent can self-provision the Node
+# major its repo DECLARES (`.nvmrc` / engines) instead of being stuck on
+# the baked Node 20.19.2 — repos whose real toolchain is a newer major
+# (e.g. `robotsix-ui` with `.nvmrc` = 22 and `undici` requiring
+# `>=22.19`) otherwise can't run `npm ci`/`npm test`/`npm run build`
+# in-sandbox. `fnm install` downloads prebuilt Node tarballs from
+# nodejs.org/dist at RUNTIME through the egress proxy (now allowlisted in
+# sandbox/proxy/filter), so only this single binary needs baking in here.
+# `docker build` has full host network, so fetching the pinned release and
+# verifying its SHA256 at build time is fine (same pattern as the Dart SDK
+# layer above). The binary lands world-readable/executable at
+# /usr/local/bin for the non-root runtime user.
+#
+# Multi-arch: fnm ships `fnm-linux.zip` (x86_64) and `fnm-arm64.zip`
+# (aarch64), dispatched on the build arch like the Dart SDK layer.
+#
+# Image-size impact: ~2 MB (one static binary) — negligible.
+ARG FNM_VERSION=1.39.0
+# hadolint ignore=DL3008
+RUN ARCH="$(dpkg --print-architecture)" \
+    && case "$ARCH" in \
+         amd64) FNM_URL="https://github.com/Schniz/fnm/releases/download/v${FNM_VERSION}/fnm-linux.zip"; FNM_SHA256="7807664f39d39fc518da1c35ba0181e4b3267603c4b1dedeb4b5fc6ae440a224" ;; \
+         arm64) FNM_URL="https://github.com/Schniz/fnm/releases/download/v${FNM_VERSION}/fnm-arm64.zip"; FNM_SHA256="4eaff58b2c5bf30d0934027572dd0b5bbb60d2a1af309230b53662d4b1d45599" ;; \
+         *) echo "unsupported architecture for fnm: $ARCH" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL "$FNM_URL" -o /tmp/fnm.zip \
+    && echo "$FNM_SHA256  /tmp/fnm.zip" | sha256sum -c - \
+    && mkdir -p /tmp/fnm-out \
+    && python -m zipfile -e /tmp/fnm.zip /tmp/fnm-out \
+    # python -m zipfile drops the zip's unix mode bits (0644), so install
+    # with an explicit 0755 to grant exec on the extracted `fnm` binary.
+    && install -m 0755 /tmp/fnm-out/fnm /usr/local/bin/fnm \
+    && rm -rf /tmp/fnm.zip /tmp/fnm-out \
+    && fnm --version
