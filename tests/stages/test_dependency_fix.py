@@ -14,7 +14,10 @@ from types import SimpleNamespace
 from robotsix_mill.core.models import SourceKind, TicketKind
 from robotsix_mill.core.states import State
 from robotsix_mill.stages.base import StageContext
-from robotsix_mill.stages.dependency_fix import spawn_dependency_fix
+from robotsix_mill.stages.dependency_fix import (
+    ensure_canonical_fix,
+    spawn_dependency_fix,
+)
 
 
 class FakeService:
@@ -583,3 +586,52 @@ def test_dedup_never_matches_the_parking_ticket_itself() -> None:
     assert service.depends_on_calls == [("orig-1", ["fix-new"])]
     assert service.unblocks_calls == [("fix-new", ["orig-1"])]
     assert outcome.next_state is State.BLOCKED
+
+
+def test_ensure_canonical_fix_reuses_existing_without_wiring_edges() -> None:
+    """``ensure_canonical_fix`` reuses an open matching fix ticket and wires
+    NO parking edges — it is the create-once handoff used by a fix ticket to
+    route a sibling check's debt without parking behind it."""
+    existing = SimpleNamespace(
+        id="fix-sib",
+        title="sibling debt",
+        state=State.READY,
+        labels=json.dumps(["ci_fp:sibling"]),
+    )
+    service = FakeService(recent_tickets_data=[existing])
+    fix_id = ensure_canonical_fix(
+        _ctx(service),
+        title="sibling debt",
+        description="d",
+        source_kind=SourceKind.CI_FIX_DEPENDENCY,
+        dedup_labels=["ci_fp:sibling"],
+    )
+
+    assert fix_id == "fix-sib"
+    assert service.create_calls == []
+    assert service.depends_on_calls == []
+    assert service.unblocks_calls == []
+    assert service.transition_calls == []
+
+
+def test_ensure_canonical_fix_creates_once_when_absent() -> None:
+    """``ensure_canonical_fix`` creates a fresh fix ticket (once) when no
+    matching open ticket exists, still without wiring any parking edges."""
+    service = FakeService(created_id="fix-new")
+    fix_id = ensure_canonical_fix(
+        _ctx(service),
+        title="sibling debt",
+        description="d",
+        source_kind=SourceKind.CI_FIX_DEPENDENCY,
+        dedup_labels=["ci_fp:sibling"],
+    )
+
+    assert fix_id == "fix-new"
+    assert len(service.create_calls) == 1
+    assert service.create_calls[0]["source"] == SourceKind.CI_FIX_DEPENDENCY
+    assert service.depends_on_calls == []
+    assert service.unblocks_calls == []
+    # Fresh creation still transitions the new fix to READY like a spawn.
+    assert ("fix-new", State.READY, "Auto-enqueued from dependency fix creation") in (
+        service.transition_calls
+    )
