@@ -3098,7 +3098,7 @@ def test_trace_stage_run_command_nests_under_parent(
     """run_command opens a child span named 'run_command' via trace_stage."""
     import contextlib
 
-    from robotsix_mill.agents import fs_tools
+    from robotsix_mill.agents import fs_shell_tools, fs_tools
 
     spans: list[str] = []
 
@@ -3108,6 +3108,7 @@ def test_trace_stage_run_command_nests_under_parent(
         yield
 
     monkeypatch.setattr(fs_tools, "trace_stage", fake_trace_stage)
+    monkeypatch.setattr(fs_shell_tools, "trace_stage", fake_trace_stage)
     root = tmp_path / "repo"
     root.mkdir()
     tools = {t.__name__: t for t in build_fs_tools(root, settings)}
