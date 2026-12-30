@@ -135,6 +135,31 @@ _MIN_ENVELOPE_KEY_MATCHES = 3
 # observed ``none``), flagged on name alone.
 _STRAY_ROOT_ODD_NAMES: frozenset[str] = frozenset({"none"})
 
+# Drafting fast-path sources that propose deterministic checks / remediations
+# in the mill's own stage code (the triage_boilerplate / audit scanner passes
+# that file "add a check in ci_fix that …" / "verify X before auto-approving"
+# drafts).  Such a draft names a *behaviour*, not a file path, so the refine
+# fast-path writes an empty ``file_map.json`` and the implementer's NEW stage
+# source module (plus its ``tests/`` mirror) lands outside the ticket scope —
+# the stray-file gate then BLOCKs a fully-automatable proposal for human
+# review.  The stray gate blesses a new ``src/robotsix_mill/stages/**`` module
+# on these tickets (see ``_is_deterministic_check_ticket`` below).
+_STRAY_FILE_DRAFTING_SOURCES: frozenset[str] = frozenset(
+    {
+        "triage_boilerplate",
+        "audit",
+        "ci",
+        "survey",
+        "test_gap",
+        "agent_check",
+        "bc_check",
+        "completeness_check",
+        "copy_paste",
+        "config_standard",
+        "module_curator",
+    }
+)
+
 # Upper bound for reading an added file to screen it for the envelope:
 # state blobs are a few KB; nothing larger needs the scan.
 _STRAY_CONTENT_SCAN_MAX_BYTES = 64 * 1024
@@ -340,6 +365,38 @@ def _is_natural_deliverable(
     return _is_test_companion(pytest_files, title, spec, path) or (
         _is_spec_prescribed_deliverable(title, spec, path)
     )
+
+
+def _is_mill_stage_source_module(path: str) -> bool:
+    """True when *path* is a Python source module in the mill's own stage tree.
+
+    Covers a module directly under ``src/robotsix_mill/stages/`` (e.g.
+    ``ci_fix_diagnosis.py``) or inside a stage subpackage (``refine/
+    _pinned_dep_capability.py``, ``implement/modules_claim.py``), plus the
+    ``tests/stages/`` mirror.  This is exactly the shape a deterministic
+    check/remediation proposal's implementer ADDS when the draft names a
+    behaviour rather than a path.
+    """
+    return (
+        path.startswith(("src/robotsix_mill/stages/", "tests/stages/"))
+    ) and path.endswith(".py")
+
+
+def _is_deterministic_check_ticket(ticket: Ticket, spec: str) -> bool:
+    """True when *ticket* is a deterministic-check/remediation proposal in the
+    mill's own stage code — the drafting fast-path pattern.
+
+    A draft from a drafting/audit fast-path source (``triage_boilerplate``,
+    ``audit``, ``ci``, the scanner auto-approve sources) is the canonical
+    case.  As a fallback, a draft that names the mill stage tree verbatim is
+    also treated as one.  This stays a deterministic proxy: the actual
+    NEW stage module check is ``_is_mill_stage_source_module`` in the gate.
+    """
+    source = str(getattr(ticket, "source", "") or "")
+    if source in _STRAY_FILE_DRAFTING_SOURCES:
+        return True
+    text = f"{getattr(ticket, 'title', '') or ''}\n\n{spec}".lower()
+    return "src/robotsix_mill/stages" in text
 
 
 class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStageBase):
@@ -825,6 +882,29 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
             and f not in natural_set
         ]
 
+        # Deterministic-check/remediation proposals in a mill stage
+        # (``_is_deterministic_check_ticket``) describe a behaviour, not a
+        # path, so the refine fast-path writes an empty file_map and the
+        # implementer's NEW stage source module (plus its tests/ mirror)
+        # lands outside the ticket scope — the empty scope guardrail would
+        # otherwise BLOCK a fully-automatable proposal for human review.
+        # Bless such a module: it IS the ticket's deliverable.  The
+        # envelope backstop below still sweeps a blessed path whose content
+        # carries the mill-state envelope, so a leaked state blob can never
+        # ride in as a "stage module".
+        blessed = [
+            f
+            for f in added
+            if f not in vendored
+            and not _is_scope_covered(f)
+            and not _is_allowed(f)
+            and not cls._is_cleanup_owned_file(repo_dir, f)
+            and f not in natural_set
+            and _is_mill_stage_source_module(f)
+            and _is_deterministic_check_ticket(ticket, spec)
+        ]
+        blessed_set = set(blessed)
+
         # Backstop sweep over the added set: a file whose content carries
         # the implement envelope is deleted even when a generated-artifact
         # allowlist entry (or nothing at all) covered it.  Scope-covered
@@ -846,7 +926,7 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
             set(envelope_hits)
             | {f for f in strays if cls._is_root_odd_named(repo_dir, f)}
         )
-        blocked = [f for f in strays if f not in to_delete]
+        blocked = [f for f in strays if f not in to_delete and f not in blessed_set]
 
         # The paths the gate clears — deleted state files and auto-accepted
         # deliverables — are no longer out-of-scope: drop them so the
@@ -854,7 +934,7 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
         # no longer exists or was already folded into scope by this gate.
         deleted_set = set(to_delete)
         natural_kept = [f for f in natural if f not in deleted_set]
-        deferred = deleted_set | set(natural_kept) | set(allowlisted)
+        deferred = deleted_set | set(natural_kept) | set(allowlisted) | set(blessed)
         out_of_scope[:] = [f for f in out_of_scope if f not in deferred]
 
         if natural_kept:
@@ -870,6 +950,22 @@ class ValidationMixin(BaselineGateMixin, ValidationCleanupMixin, _ImplementStage
                 ticket.id,
                 len(natural_kept),
                 ", ".join(sorted(natural_kept)),
+            )
+
+        if blessed:
+            ctx.service.add_step_event(
+                ticket.id,
+                "stray-file gate: auto-accepted as in-scope "
+                f"{len(blessed)} deterministic-check stage module(s): "
+                + ", ".join(f"`{p}`" for p in sorted(blessed))
+                + " — mill-stage source module for a drafting fast-path "
+                "proposal; envelope backstop still applies",
+            )
+            log.info(
+                "%s: stray-file gate auto-accepted %d stage module(s): %s",
+                ticket.id,
+                len(blessed),
+                ", ".join(sorted(blessed)),
             )
 
         if not to_delete and not blocked:
