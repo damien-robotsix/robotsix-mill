@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.9](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.8...v0.25.9) (2026-12-30)
+
+
+### Bug Fixes
+
+* refine/implement: deterministic-check drafts that name no file write an EMPTY file_map.json, so the implementer's new source module (and sibling test) trips the stray-file gate and stalls a fully-automatable proposal (20261230T181750Z-refine-implement-deterministic-check-dra-cd63) ([#3754](https://github.com/damien-robotsix/robotsix-mill/issues/3754)) ([910f81e](https://github.com/damien-robotsix/robotsix-mill/commit/910f81eba52ae8bb07638b6dac3261055f54d2d0))
+
 ## [0.25.8](https://github.com/damien-robotsix/robotsix-mill/compare/v0.25.7...v0.25.8) (2026-12-19)
 
 
