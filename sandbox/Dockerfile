@@ -168,7 +168,7 @@ RUN ARCH="$(dpkg --print-architecture)" \
 #
 # Image-size impact: ~2 MB (one static binary) — negligible.
 ARG FNM_VERSION=1.39.0
-# hadolint ignore=DL3008
+# hadolint ignore=DL3008,DL4006
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "$ARCH" in \
          amd64) FNM_URL="https://github.com/Schniz/fnm/releases/download/v${FNM_VERSION}/fnm-linux.zip"; FNM_SHA256="7807664f39d39fc518da1c35ba0181e4b3267603c4b1dedeb4b5fc6ae440a224" ;; \
