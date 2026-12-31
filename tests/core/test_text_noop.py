@@ -294,6 +294,40 @@ def test_placeholder_token_prefix_with_degenerate_body():
 @pytest.mark.parametrize(
     "title",
     [
+        # The four spec-less drafts the implement agent emitted on
+        # 2026-12-17 (robotsix-linkedin); each body was only the
+        # report provenance header with no file/symbol/criterion.
+        "done",
+        "skip",
+        "draft-error-resolve",
+        "skip-ignore-accidental-drafts",
+    ],
+)
+def test_placeholder_verb_title_with_degenerate_body(title):
+    """A bare placeholder-verb title paired with a degenerate body is caught."""
+    for body in ("", "**Reported by the `implement` agent** (category: other)"):
+        assert is_placeholder_ticket(title, body)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "done",
+        "skip",
+        "draft",
+        "draft-error-resolve",
+    ],
+)
+def test_placeholder_verb_title_with_real_body_not_flagged(title):
+    """A placeholder verb with a real, actionable body is NOT a no-op."""
+    assert not is_placeholder_ticket(
+        title, "Cap transient retries at 2 in agents/retry.py."
+    )
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
         "Fix flaky test in refine",
         "Add tests for the ingest dedup path",
         "Test coverage for placeholder detection",
