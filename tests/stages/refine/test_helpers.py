@@ -214,6 +214,46 @@ def test_resolve_next_state_deterministic_source():
     assert "test_gap" in note
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [
+        (
+            "> [!warning] Unverified premise: robotsix-ui v1.1.0 has a "
+            "vanilla.js asset (unverifiable in the sandbox)"
+        ),
+        (
+            "Refine could not confirm the premise. [!warning] Unverified "
+            "premise: tag v1.1.0 resolves to a commit with uploads."
+        ),
+        ("We proceed assuming the CLI exists, but with an unverified premise marker."),
+    ],
+)
+def test_resolve_next_state_unverified_premise_routes_to_human(spec):
+    """A spec carrying an ``Unverified premise`` warning must never be
+    auto-approved — even for a deterministic source — because the
+    deliverable rests on an external, unpinned resource that was not
+    verified.  Route to human review so the premise gets a live check
+    or an explicit confirm before the ticket proceeds."""
+    state, note = refine_module._resolve_next_state(
+        _ctx(),
+        spec,
+        "t1",
+        source="audit",  # deterministic source — the gate must override it
+    )
+    assert state is State.HUMAN_ISSUE_APPROVAL
+    assert note is not None and "unverified external-premise" in note
+
+
+def test_resolve_next_state_unverified_premise_marker_helper():
+    assert refine_module._spec_has_unverified_premise(
+        "> [!warning] Unverified premise: release has no assets"
+    )
+    assert not refine_module._spec_has_unverified_premise(
+        "## Problem\nA genuine, real spec body"
+    )
+    assert not refine_module._spec_has_unverified_premise(None)
+
+
 def test_resolve_next_state_never_regates_operator_approved_ticket(monkeypatch):
     """A ticket whose history already holds human_issue_approval → ready
     (e.g. re-refined after a dependency unblock) is never re-gated."""

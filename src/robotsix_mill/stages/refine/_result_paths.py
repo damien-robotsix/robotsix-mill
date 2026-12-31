@@ -28,6 +28,7 @@ from .external_fix import (
 from .helpers import (
     UNMERGED_BRANCH_PREFIX,
     _resolve_next_state,
+    _spec_has_unverified_premise,
     log,
 )
 from .spec_validation import _spec_is_degenerate
@@ -409,6 +410,22 @@ def promote_to_epic_path(
 
         child_titles = list(breakdown.child_titles)
         child_bodies = list(breakdown.child_bodies)
+        # Gate at spawn time, not after the epic is already blocked: if any
+        # proposed child carries an explicit "Unverified premise" warning
+        # about an external unpinned resource, do NOT spawn children onto
+        # it.  Auto-approving such a prerequisite and spawning the siblings
+        # that depend on it blocked a whole epic for days (robotsix-website
+        # 2026-12).  Defer spawning until the premise is verified via a
+        # network-enabled check or an explicit human confirm — the operator
+        # can then re-run the breakdown with /generate-children.
+        if any(_spec_has_unverified_premise(body) for body in child_bodies):
+            return Outcome(
+                State.EPIC_OPEN,
+                "promoted to epic; child spawning deferred — at least one "
+                "proposed child carries an unverified external-premise "
+                "warning; verify the premise (network check or human "
+                "confirm) then re-run /generate-children",
+            )
         overlap_notes = find_child_overlaps(
             ctx.service,
             ticket.id,
