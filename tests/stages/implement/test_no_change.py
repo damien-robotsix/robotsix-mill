@@ -268,6 +268,48 @@ def test_legitimate_no_change_needed_goes_done():
     assert cls.finalize_calls and cls.finalize_calls[0][1] is True
 
 
+def test_deferred_to_children_blocks():
+    """An empty diff whose rationale defers the deliverable to child tickets /
+    an epic breakdown (or reports a sandbox/network block) must BLOCK rather
+    than close DONE — the work was merely pushed elsewhere, not satisfied."""
+    cls = _FakeCls(any_repo_has_changes=False)
+    ctx = _fake_ctx()
+    result = _call(
+        cls=cls,
+        ctx=ctx,
+        no_change_needed=True,
+        no_change_rationale="Deferred to a child-task breakdown; assets unreachable from the sandbox.",
+    )
+    state, note = _blocked(result)
+    assert state is State.BLOCKED
+    assert "follow-up" in note
+    assert cls.finalize_calls and cls.finalize_calls[0][1] is False
+    # the diagnostic text names the deferral and requires a concrete follow-up
+    diag = cls.finalize_calls[0][0]
+    assert "deferred" in diag
+    assert "follow-up" in diag
+    # the [no-diff-diagnostic] history note carries the deferral reason
+    assert any(
+        "[no-diff-diagnostic]" in n and "reason: deferred-to-children" in n
+        for _, n in ctx.service.notes
+    )
+
+
+def test_legitimate_satisfied_still_done():
+    """A genuinely satisfied spec (non-deferral rationale) must NOT be
+    over-blocked by the deferral guard — it still closes DONE."""
+    cls = _FakeCls(any_repo_has_changes=False)
+    result = _call(
+        cls=cls,
+        no_change_needed=True,
+        no_change_rationale="Spec already satisfied by existing code.",
+    )
+    state, note = _blocked(result)
+    assert state is State.DONE
+    assert note.startswith("no change needed")
+    assert cls.finalize_calls and cls.finalize_calls[0][1] is True
+
+
 # ---------------------------------------------------------------------------
 # _run_no_change_contradiction_check — fresh-run path (no no_change_needed)
 # ---------------------------------------------------------------------------
@@ -368,6 +410,23 @@ def _sc(total=None, edit_tools=()):
         (3, [], True, "Already satisfied.", "spec-already-satisfied"),
         (3, [], False, "", "no-file-changes"),
         (3, [], True, "", "no-file-changes"),  # empty rationale is not a claim
+        # Deferral / sandbox-block rationales are classified as
+        # deferred-to-children, not spec-already-satisfied.
+        (3, [], True, "Deferred to a child-task breakdown.", "deferred-to-children"),
+        (
+            3,
+            [],
+            True,
+            "Deferred to an epic breakdown; promote to epic.",
+            "deferred-to-children",
+        ),
+        (
+            3,
+            [],
+            True,
+            "Work is blocked by the sandbox — no network access.",
+            "deferred-to-children",
+        ),
     ],
 )
 def test_classify_no_diff_reason(total, edit_tools, no_change, rationale, expected):

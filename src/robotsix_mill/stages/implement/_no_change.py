@@ -64,9 +64,13 @@ def _classify_no_diff_reason(
 
     Returns one of ``no-tool-calls`` (the agent never called a tool),
     ``no-file-changes`` (it called tools — including file-mutating ones —
-    yet the diff is empty), or ``spec-already-satisfied`` (it explicitly
-    concluded ``no_change_needed`` without touching files).  ``error`` is
-    reserved for the callers that already diagnose a hard failure.
+    yet the diff is empty), ``spec-already-satisfied`` (it explicitly
+    concluded ``no_change_needed`` without touching files), or
+    ``deferred-to-children`` (it concluded ``no_change_needed`` but the
+    rationale defers the deliverable to child tickets / an epic breakdown,
+    or reports the work blocked by the sandbox / missing network).
+    ``error`` is reserved for the callers that already diagnose a hard
+    failure.
     """
     total_calls = -1
     try:
@@ -86,6 +90,8 @@ def _classify_no_diff_reason(
     if edit_tools:
         return "no-file-changes"
     if no_change_needed and no_change_rationale.strip():
+        if _claims_deferred_to_children(no_change_rationale):
+            return "deferred-to-children"
         return "spec-already-satisfied"
     return "no-file-changes"
 
@@ -259,6 +265,45 @@ def _claims_change_handled_elsewhere(*texts: str | None) -> bool:
     # (2026-11-18 review).
     joined = _SPAWNED_OWNERSHIP_NEGATION_RE.sub("", joined)
     return any(phrase in joined for phrase in _SELF_DELEGATION_PHRASES)
+
+
+# Phrases that defer the deliverable to child tickets / an epic breakdown, or
+# report the work blocked by the isolated sandbox / missing network.  When an
+# implement pass concludes ``no_change_needed`` with an empty diff but the
+# rationale says the work was merely pushed elsewhere (deferred to children) or
+# couldn't be started (sandbox/network blocked), the objective is unstarted —
+# closing DONE would silently strand it.  The classification and guard use this
+# to distinguish "spec already satisfied" from a real deferral/block.
+_DEFERRAL_PHRASES: tuple[str, ...] = (
+    # Deferral to child tickets / epic breakdown.
+    "deferred to a child",
+    "deferred to child",
+    "deferred to an epic",
+    "child-task breakdown",
+    "child task breakdown",
+    "child ticket",
+    "promote to epic",
+    "epic breakdown",
+    "follow-up ticket",
+    "follow-up epic",
+    # Sandbox / network block — the work could not even be started.
+    "blocked by the sandbox",
+    "blocked by sandbox",
+    "no network access",
+    "unreachable from the sandbox",
+)
+
+
+def _claims_deferred_to_children(*texts: str | None) -> bool:
+    """True when *texts* defer the deliverable to children or report it
+    blocked by the sandbox / missing network.
+
+    Mirrors ``_claims_change_handled_elsewhere``: joins the texts, lowercases,
+    and does case-insensitive substring matching against ``_DEFERRAL_PHRASES``.
+    Pure string matching — never raises.
+    """
+    joined = " ".join((t or "").strip().lower() for t in texts)
+    return any(phrase in joined for phrase in _DEFERRAL_PHRASES)
 
 
 def _dotted_version(v: str) -> tuple[int, ...] | None:
@@ -507,6 +552,45 @@ def _run_no_change_contradiction_check(
                     outcome=Outcome(
                         State.BLOCKED,
                         "spec demands code change but diff is empty (no_change_needed)",
+                    ),
+                )
+            # Guard: rationale defers the deliverable to child tickets / an
+            # epic breakdown (or reports the work blocked by the sandbox /
+            # missing network).  A no-op DONE here would close the ticket with
+            # the objective unstarted — the work was merely pushed elsewhere,
+            # not satisfied.  Distinguish this from a genuine
+            # ``spec-already-satisfied`` and BLOCK so the ticket files a
+            # concrete follow-up instead of silently closing.
+            if _claims_deferred_to_children(no_change_rationale, summary, spec_text):
+                diag = (
+                    f"{no_change_rationale.strip() or summary}\n\n"
+                    "[Diagnostic] implement concluded ``no_change_needed`` with an "
+                    "empty diff, but the rationale defers the deliverable to child "
+                    "tickets / an epic breakdown (or reports the work blocked by "
+                    "the sandbox / missing network). A no-op DONE would close the "
+                    "ticket with the objective unstarted — the work was merely "
+                    "pushed elsewhere, not satisfied. Do not report "
+                    "``spec-already-satisfied`` for deferred work: file a concrete "
+                    "follow-up (promote to an epic and let the breakdown agent "
+                    "spawn child tickets, or open a follow-up ticket) before this "
+                    "ticket may close DONE."
+                )
+                cls._finalize(
+                    ctx,
+                    ticket,
+                    repo_dir,
+                    branch,
+                    diag,
+                    ok=False,
+                    reference_files=ref_files,
+                    extra_roots=extra_roots,
+                )
+                return _SinglePassResult(
+                    next_action="return",
+                    outcome=Outcome(
+                        State.BLOCKED,
+                        "empty diff defers deliverable to children / sandbox-block "
+                        "(follow-up required)",
                     ),
                 )
             # Guard: rationale claims an already-shipped fix citing a commit
