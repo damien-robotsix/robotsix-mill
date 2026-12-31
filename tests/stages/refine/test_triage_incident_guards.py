@@ -90,6 +90,17 @@ _JUNK_SHAPES = [
     ("no-op", ""),
     ("  Placeholder  ", ""),
     ("TMP", "x"),
+    # The four spec-less drafts the implement agent emitted on
+    # 2026-12-17 (robotsix-linkedin) — bare placeholder-verb titles whose
+    # body was only the report provenance header.  Previously they sailed
+    # through refine (a wasted LLM pass) and landed BLOCKED.
+    ("done", "**Reported by the `implement` agent** (category: other)"),
+    ("skip", "**Reported by the `implement` agent** (category: other)"),
+    ("draft-error-resolve", "**Reported by the `implement` agent** (category: other)"),
+    (
+        "skip-ignore-accidental-drafts",
+        "**Reported by the `implement` agent** (category: other)",
+    ),
 ]
 
 

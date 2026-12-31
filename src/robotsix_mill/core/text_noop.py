@@ -238,6 +238,23 @@ PLACEHOLDER_TITLE_TOKENS: frozenset[str] = frozenset(
 )
 
 
+# Bare placeholder *verbs* that, unlike the throwaway nouns above, are
+# ordinary words that can head a genuine title ("Done …", "Skip …",
+# "Draft …").  They are therefore only treated as placeholders when the
+# body is ALSO degenerate (empty, or just the report provenance header)
+# — i.e. the exact shape of the implement-agent no-op drafts observed on
+# 2026-12-17 (`done`, `skip`, `draft-error-resolve`,
+# `skip-ignore-accidental-drafts`).  A bare "done" with a real body is
+# never flagged.
+PLACEHOLDER_VERB_TITLE_TOKENS: frozenset[str] = frozenset(
+    {
+        "done",
+        "skip",
+        "draft",
+    }
+)
+
+
 def _normalize_title_words(title: str | None) -> str:
     """Lower-case *title*, strip non-alphanumerics to spaces, collapse."""
     return " ".join(re.sub(r"[^a-z0-9 ]+", " ", (title or "").lower()).split())
@@ -254,9 +271,17 @@ def is_placeholder_ticket(title: str | None, body: str | None = None) -> bool:
     agent tickets that must never enter the pipeline.  An empty title is
     itself a placeholder.
 
+    A bare placeholder *verb* title (``done``, ``skip``, ``draft``, or a
+    compound that starts with one, e.g. ``draft-error-resolve``) is also
+    caught, but ONLY when paired with a degenerate body — the exact shape
+    of the spec-less ``report_issue`` drafts the implement agent emitted
+    on 2026-12-17.  Such tickets previously sailed through refine, burned
+    a full LLM pass, and landed BLOCKED with no actionable content.
+
     Bias is toward NOT firing: a normal terse title survives because only
-    the enumerated throwaway tokens match, and the body-widened branch
-    additionally requires a degenerate body.
+    the enumerated throwaway tokens match, the body-widened branch
+    additionally requires a degenerate body, and the placeholder-verb
+    branch requires BOTH a placeholder verb AND a degenerate body.
     """
     norm = _normalize_title_words(title)
     if not norm:
@@ -264,4 +289,9 @@ def is_placeholder_ticket(title: str | None, body: str | None = None) -> bool:
     if norm in PLACEHOLDER_TITLE_TOKENS:
         return True
     first = norm.split(" ", 1)[0]
-    return first in PLACEHOLDER_TITLE_TOKENS and is_degenerate_body(body)
+    if first in PLACEHOLDER_TITLE_TOKENS and is_degenerate_body(body):
+        return True
+    # A placeholder verb alone is not enough — only fire when the body is
+    # degenerate too, so a real "Done X" / "Skip Y" title with content
+    # (or a descriptive title with a real body) is never discarded.
+    return first in PLACEHOLDER_VERB_TITLE_TOKENS and is_degenerate_body(body)
