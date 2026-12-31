@@ -754,6 +754,66 @@ class TestPromoteToEpicPath:
         updated = ctx.service.get(t.id)
         assert updated.kind == TicketKind.EPIC
 
+    def test_child_with_unverified_premise_defers_spawning(
+        self, ctx_factory, monkeypatch
+    ):
+        """When a proposed child carries an explicit ``Unverified premise``
+        warning about an external unpinned resource, do NOT spawn children
+        onto it.  Defer spawning until the premise is verified, instead of
+        creating the prerequisite plus the siblings that would block on it
+        (robotsix-website 2026-12)."""
+        ctx = ctx_factory()
+        t = _ticket(ctx)
+        ws = ctx.service.workspace(t)
+
+        result = RefineResult(
+            promote_to_epic=True,
+            epic_body=_REAL_SPEC,
+        )
+
+        import robotsix_mill.agents.epic_breakdown as eb
+
+        _PREMISE_SPEC = (
+            "> [!warning] Unverified premise: robotsix-ui v1.1.0 ships a "
+            "vanilla.js release asset (unverifiable in the sandbox).\n\n" + _REAL_SPEC
+        )
+
+        class _Breakdown:
+            child_titles: list[str] = ["Fetch & verify", "Build", "Test"]
+            child_bodies: list[str] = [_PREMISE_SPEC, _REAL_SPEC, _REAL_SPEC]
+            epic_body = ""
+
+        monkeypatch.setattr(eb, "run_epic_breakdown_agent", lambda **kw: _Breakdown())
+
+        # A spawn would create children — assert the gate fires before any
+        # child is created.
+        create_calls: list[tuple[str, str]] = []
+        original_create = ctx.service.create
+        monkeypatch.setattr(
+            ctx.service,
+            "create",
+            lambda title, description, **kw: (
+                create_calls.append((title, description))
+                or original_create(title=title, description=description, **kw)
+            ),
+        )
+
+        outcome = _result_paths.promote_to_epic_path(
+            ctx,
+            t,
+            "draft",
+            ws,
+            ctx.settings,
+            result,
+        )
+
+        assert outcome.next_state == State.EPIC_OPEN
+        assert "deferred" in outcome.note
+        assert "unverified external-premise" in outcome.note
+        # No children spawned onto the unverified prerequisite.
+        assert create_calls == []
+        assert ctx.service.get(t.id).kind == TicketKind.EPIC
+
     def test_missing_epic_body_falls_back_to_draft(self, ctx_factory, monkeypatch):
         """When epic_body is empty, falls back to draft or title."""
         ctx = ctx_factory()

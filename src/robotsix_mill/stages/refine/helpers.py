@@ -371,6 +371,30 @@ def _triage_note_signals_wrong_repo(triage_note: str | None) -> bool:
     return any(p in lower for p in _WRONG_REPO_PATTERNS)
 
 
+# Substring (lowercased) that marks a spec whose core deliverable depends
+# on an external, unpinned resource (a git tag→SHA resolution, a release's
+# uploaded assets, a package/CLI version) that could not be verified inside
+# the network-less drafting sandbox.  refine instructs agents to flag exactly
+# this with a ``> [!warning] Unverified premise: <claim>`` callout.
+_UNVERIFIED_PREMISE_MARKER = "unverified premise"
+
+
+def _spec_has_unverified_premise(spec: str | None) -> bool:
+    """Return ``True`` when *spec* carries an explicit ``Unverified premise``
+    warning about an external unpinned resource.
+
+    A ticket that depends on such an unverifiable premise must NEVER be
+    auto-approved — auto-approving one spawned children onto the unverified
+    prerequisite and blocked the whole epic (robotsix-website, 2026-12).
+    The premise has to be verified (a live network-enabled check, or an
+    explicit human confirm) before the ticket can be trusted.  Callers
+    route the ticket to human review when this fires.
+    """
+    if not spec:
+        return False
+    return _UNVERIFIED_PREMISE_MARKER in spec.lower()
+
+
 # Headings whose sections carry the decision-relevant content (what to
 # change, where, and how success is judged).  When a spec must be cut,
 # these are kept ahead of narrative / log sections.
@@ -543,6 +567,22 @@ def _resolve_next_state(
         return State.READY, (
             "auto-approve: APPROVE — operator already approved this ticket "
             "(human_issue_approval → ready); not re-gating"
+        )
+    # Hard gate: a spec carrying an explicit "Unverified premise" warning
+    # (an external, unpinned resource — git tag→SHA, release assets,
+    # package version — that could not be verified in the drafting
+    # sandbox) must NOT be auto-approved.  Auto-approving one spawned
+    # children onto the unverified prerequisite and blocked the whole
+    # epic (robotsix-website 2026-12).  Route to human review so the
+    # premise gets a live check or an explicit confirm first.
+    if _spec_has_unverified_premise(spec):
+        return (
+            State.HUMAN_ISSUE_APPROVAL,
+            (
+                "auto-approve: NEEDS_APPROVAL — spec carries an unverified "
+                "external-premise warning; premise must be verified before "
+                "this ticket is approved"
+            ),
         )
     # Deterministic auto-approve for sources whose drafts are
     # internal-only by construction.
