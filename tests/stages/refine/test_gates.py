@@ -1947,6 +1947,13 @@ def _run_classifier_gate(ctx, t):
     )
 
 
+def _run_classifier_gate_with_repo(ctx, t, repo_dir, draft):
+    ws = ctx.service.workspace(t)
+    return RefineStage._run_pre_refine_classifier(
+        ctx, t, draft, repo_dir, None, t.title, ws, ctx.settings, None
+    )
+
+
 _VIOLATION_KW = {
     "standards_violation": True,
     "standards_standard": "distribution-packaging.md",
@@ -2037,3 +2044,130 @@ def test_standards_gate_explicit_optout_returns_none(ctx_factory, monkeypatch):
     _mock_classifier(monkeypatch, **_VIOLATION_KW)
 
     assert _run_classifier_gate(ctx, t) is None
+
+
+# --- CI-lint parity false-positive override ------------------------------
+
+_PARITY_SCRIPT = """\
+CI_NAME_TO_TOOL = {
+    "Docker Lint": "hadolint",
+}
+
+HOOK_TO_TOOL = {
+    "hadolint": "hadolint",
+}
+"""
+
+_PARITY_DRAFT = (
+    "bump ci.yaml Docker Lint version to 2.17.0 so it matches the pre-commit "
+    "hadolint rev"
+)
+
+
+def _write_parity_script(repo_dir):
+    scripts = repo_dir / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "verify_tool_parity.py").write_text(_PARITY_SCRIPT, encoding="utf-8")
+
+
+def test_ci_lint_parity_false_positive_clears(ctx_factory, monkeypatch, tmp_path):
+    """A 'no version parity check' verdict on a tool the repo's parity script
+    covers is a false positive: the draft must fall through, not park."""
+    _write_parity_script(tmp_path)
+    ctx = ctx_factory(refine_triage_enabled="false")
+    ctx.repo_config = _fleet_repo_config()
+    t = _ticket(ctx, source="agent_check")
+    _mock_classifier(
+        monkeypatch,
+        standards_violation=True,
+        standards_standard="distribution-packaging.md",
+        standards_reason="the total absence of a version parity check is the violation",
+    )
+
+    out = _run_classifier_gate_with_repo(ctx, t, tmp_path, _PARITY_DRAFT)
+
+    assert out is None  # cleared; falls through the normal pipeline
+
+
+def test_ci_lint_parity_genuine_violation_still_parks(
+    ctx_factory, monkeypatch, tmp_path
+):
+    """A reason NOT matching the phrase set is unaffected by the override."""
+    _write_parity_script(tmp_path)
+    ctx = ctx_factory(refine_triage_enabled="false")
+    ctx.repo_config = _fleet_repo_config()
+    t = _ticket(ctx, source="agent_check")
+    _mock_classifier(monkeypatch, **_VIOLATION_KW)  # "asks to publish to npm"
+
+    out = _run_classifier_gate_with_repo(ctx, t, tmp_path, _PARITY_DRAFT)
+
+    assert out is not None
+    assert out.next_state is State.HUMAN_ISSUE_APPROVAL
+    assert out.note.startswith(STANDARDS_GATE_PREFIX)
+    assert "distribution-packaging.md" in out.note
+
+
+def test_ci_lint_parity_unmapped_tool_still_parks(ctx_factory, monkeypatch, tmp_path):
+    """A draft naming a tool genuinely absent from the parity script parks."""
+    _write_parity_script(tmp_path)
+    ctx = ctx_factory(refine_triage_enabled="false")
+    ctx.repo_config = _fleet_repo_config()
+    t = _ticket(ctx, source="agent_check")
+    _mock_classifier(
+        monkeypatch,
+        standards_violation=True,
+        standards_standard="distribution-packaging.md",
+        standards_reason="no version parity check is the violation",
+    )
+    draft = "bump ci.yaml reuse version to 1.2.0 to match the tooling rev"
+
+    out = _run_classifier_gate_with_repo(ctx, t, tmp_path, draft)
+
+    assert out is not None
+    assert out.next_state is State.HUMAN_ISSUE_APPROVAL
+    assert out.note.startswith(STANDARDS_GATE_PREFIX)
+
+
+def test_ci_lint_parity_missing_script_still_parks(ctx_factory, monkeypatch, tmp_path):
+    """repo_dir without scripts/verify_tool_parity.py keeps the park."""
+    ctx = ctx_factory(refine_triage_enabled="false")
+    ctx.repo_config = _fleet_repo_config()
+    t = _ticket(ctx, source="agent_check")
+    _mock_classifier(
+        monkeypatch,
+        standards_violation=True,
+        standards_standard="distribution-packaging.md",
+        standards_reason="no version parity check is the violation",
+    )
+
+    out = _run_classifier_gate_with_repo(ctx, t, tmp_path, _PARITY_DRAFT)
+
+    assert out is not None
+    assert out.next_state is State.HUMAN_ISSUE_APPROVAL
+    assert out.note.startswith(STANDARDS_GATE_PREFIX)
+
+
+def test_ci_lint_parity_unparseable_script_still_parks(
+    ctx_factory, monkeypatch, tmp_path
+):
+    """A parity script without the dict literals does not clear the verdict."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "verify_tool_parity.py").write_text(
+        "def main():\n    pass\n", encoding="utf-8"
+    )
+    ctx = ctx_factory(refine_triage_enabled="false")
+    ctx.repo_config = _fleet_repo_config()
+    t = _ticket(ctx, source="agent_check")
+    _mock_classifier(
+        monkeypatch,
+        standards_violation=True,
+        standards_standard="distribution-packaging.md",
+        standards_reason="no version parity check is the violation",
+    )
+
+    out = _run_classifier_gate_with_repo(ctx, t, tmp_path, _PARITY_DRAFT)
+
+    assert out is not None
+    assert out.next_state is State.HUMAN_ISSUE_APPROVAL
+    assert out.note.startswith(STANDARDS_GATE_PREFIX)
