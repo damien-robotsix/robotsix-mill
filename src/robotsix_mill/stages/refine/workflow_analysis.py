@@ -335,6 +335,59 @@ def _is_with_block_config_edit(text: str) -> bool:
     return saw_change
 
 
+def _is_string_literal_pin_line(line: str) -> bool:
+    """True iff *line* is an added/removed ``version: "..."`` string-literal
+    pin, a ``-version: "..."`` matrix pin, or a pre-commit ``rev: <sha>`` pin.
+
+    Deterministic counterpart to the fuzzy ``_WF_ADDITIVE_RE`` keyword
+    regexes: proves the changed line touches ONLY a version/rev string
+    literal (e.g. a lint-matrix ``version: "0.11.0"`` → ``"0.12.0"``
+    bump), so no workflow logic, secret, permission, runner selection or
+    step structure is touched.
+    """
+    body = line[1:] if line[:1] in "+-" else line
+    body = body.strip()
+    if not body:
+        return True
+    m = re.match(
+        r"^(version|-?[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-version|rev)\s*:\s*(.*)$",
+        body,
+    )
+    if not m:
+        return False
+    key, value = m.group(1), m.group(2).strip()
+    if key == "rev":
+        # pre-commit rev pin — a single scalar token (a pinned SHA, or a
+        # tag being replaced by one).  The ``rev:`` key is a pin by
+        # identity; only its scalar value changes.
+        return bool(re.fullmatch(r"['\"]?\S+['\"]?", value))
+    # version pin — must be a quoted string literal (config-only bump)
+    return bool(re.fullmatch(r"['\"][^'\"]*['\"]", value))
+
+
+def _workflow_diff_is_version_pin_only(text: str) -> bool:
+    """True iff EVERY changed line of the workflow *diff* is a
+    string-literal version/rev pin (see ``_is_string_literal_pin_line``).
+
+    This is the deterministic merge-content-gate proof for config-only
+    version bumps: when the only added/removed lines are
+    ``version: "..."`` / ``rev: <sha>`` pins, the change cannot alter
+    workflow logic, secrets, permissions, runner selection or step
+    structure — it is provably additive regardless of the fuzzy keyword
+    regex result.  Non-diff prose input never matches (its lines are not
+    pin lines) and falls through unchanged.
+    """
+    changed = _workflow_changed_lines(text)
+    saw_pin = False
+    for line in (changed or "").splitlines():
+        if not line.strip():
+            continue
+        saw_pin = True
+        if not _is_string_literal_pin_line(line):
+            return False
+    return saw_pin
+
+
 def workflow_change_review_kind(
     text: str,
 ) -> Literal["destructive", "additive", "ambiguous"]:
@@ -360,6 +413,8 @@ def workflow_change_review_kind(
     for pattern in _WF_ADDITIVE_RE:
         if pattern.search(changed):
             return "additive"
+    if _workflow_diff_is_version_pin_only(text):
+        return "additive"
     return "ambiguous"
 
 
