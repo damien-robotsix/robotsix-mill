@@ -20,6 +20,7 @@ from ...core.models import SourceKind, Ticket
 from ...core.states import State
 from ...core.workspace import Workspace
 from ..base import Outcome, StageContext
+from ._ci_lint_parity import ci_lint_parity_restores_existing_check
 from ._gates_dedup import (
     _is_valid_dedup_target,
     _run_dedup_guard,
@@ -850,23 +851,31 @@ class RefineGatesMixin:
         if result.standards_violation and standards_gate_active:
             standard = result.standards_standard or "robotsix-standards"
             reason = result.standards_reason or "draft goal violates a fleet standard"
-            log.info(
-                "%s: pre-refine classifier flagged standards violation of %s — %s",
-                ticket.id,
-                standard,
-                reason,
-            )
-            # Park in a human gate, not DONE: DONE is terminal and nothing
-            # reopens it, so an over-strict verdict would silently discard
-            # the ticket (2026-08/09 incident: a fix ticket rejected for not
-            # restating a standard verbatim kept a board red for 11 days).
-            # The board-gates-drain session approves, rewrites, or closes it
-            # with a reason.  The STANDARDS_GATE_PREFIX note is unchanged so
-            # existing dedup / external-fix phrase handling still matches.
-            return Outcome(
-                State.HUMAN_ISSUE_APPROVAL,
-                f"{STANDARDS_GATE_PREFIX} draft conflicts with {standard} — {reason}",
-            )
+            if ci_lint_parity_restores_existing_check(repo_dir, draft, reason):
+                log.info(
+                    "%s: standards violation %r is a CI-lint parity false positive — "
+                    "scripts/verify_tool_parity.py covers the tool; falling through",
+                    ticket.id,
+                    reason[:120],
+                )
+            else:
+                log.info(
+                    "%s: pre-refine classifier flagged standards violation of %s — %s",
+                    ticket.id,
+                    standard,
+                    reason,
+                )
+                # Park in a human gate, not DONE: DONE is terminal and nothing
+                # reopens it, so an over-strict verdict would silently discard
+                # the ticket (2026-08/09 incident: a fix ticket rejected for not
+                # restating a standard verbatim kept a board red for 11 days).
+                # The board-gates-drain session approves, rewrites, or closes it
+                # with a reason.  The STANDARDS_GATE_PREFIX note is unchanged so
+                # existing dedup / external-fix phrase handling still matches.
+                return Outcome(
+                    State.HUMAN_ISSUE_APPROVAL,
+                    f"{STANDARDS_GATE_PREFIX} draft conflicts with {standard} — {reason}",
+                )
 
         # --- Handle dedup ---
         dup_id = None if operator_iterating else result.duplicate_of

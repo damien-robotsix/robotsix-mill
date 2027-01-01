@@ -299,6 +299,7 @@ modules:
       - src/robotsix_mill/stages/refine/core.py
       - src/robotsix_mill/stages/refine/gates.py
       - src/robotsix_mill/stages/refine/_gates_dedup.py
+      - src/robotsix_mill/stages/refine/_ci_lint_parity.py
       - src/robotsix_mill/stages/refine/orchestration.py
       - src/robotsix_mill/stages/refine/_checkpoint.py
       - src/robotsix_mill/stages/refine/_reconcile.py
@@ -390,6 +391,7 @@ modules:
       - tests/stages/refine/test_orchestration_routing.py
       - tests/stages/refine/test_checkpoint.py
       - tests/stages/refine/test_gates.py
+      - tests/stages/refine/test_ci_lint_parity.py
       - tests/stages/refine/test_reconcile.py
       - tests/stages/refine/test_drift.py
       - tests/stages/refine/test_gap_id_duplicate_gate.py
