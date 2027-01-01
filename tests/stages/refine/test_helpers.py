@@ -1377,6 +1377,73 @@ def test_workflow_change_review_kind_ambiguous_defaults_fail_closed():
     assert workflow_change_review_kind("") == "ambiguous"
 
 
+def test_workflow_change_review_kind_version_pin_only_diff_approves():
+    """A deterministic version-pin bump in a lint matrix — e.g. the
+    shellcheck 0.11.0->0.12.0 / markdownlint 0.50.0->0.50.1 CI drift
+    (robotsix-mill PR #202) — must auto-approve.  The fuzzy keyword regex
+    misses bare ``version:`` keys (it needs an ``X-version:`` suffix) and
+    non-arrow diff lines; the deterministic pin-only proof catches them."""
+    diff = (
+        "diff --git a/.github/workflows/ci.yaml b/.github/workflows/ci.yaml\n"
+        "index a1b2c3d..e4f5a6b 100644\n"
+        "--- a/.github/workflows/ci.yaml\n"
+        "+++ b/.github/workflows/ci.yaml\n"
+        "@@ -40,12 +40,12 @@ jobs:\n"
+        "    matrix:\n"
+        "      include:\n"
+        "        - name: shellcheck\n"
+        '-          version: "0.11.0"\n'
+        '+          version: "0.12.0"\n'
+        "        - name: markdownlint\n"
+        '-          version: "0.50.0"\n'
+        '+          version: "0.50.1"\n'
+    )
+    assert workflow_change_review_kind(diff) == "additive"
+    # A pre-commit ``rev:`` SHA pin is equally additive.
+    precommit = (
+        "diff --git a/.pre-commit-config.yaml b/.pre-commit-config.yaml\n"
+        "--- a/.pre-commit-config.yaml\n"
+        "+++ b/.pre-commit-config.yaml\n"
+        "@@ -20,7 +20,7 @@ repos:\n"
+        "  - repo: https://github.com/astral-sh/ruff-pre-commit\n"
+        "-    rev: v0.9.0\n"
+        "+    rev: 86a722f2938c1dda343bbf8d3c5989613cbf1794\n"
+    )
+    assert workflow_change_review_kind(precommit) == "additive"
+
+
+def test_workflow_change_review_kind_version_pin_only_rejects_structure():
+    """The pin-only proof must fail closed the moment ANY changed line is
+    not a version/rev string-literal pin — a permissions flip or a runner
+    selection change next to a version bump is not provably additive."""
+    permissions = (
+        "diff --git a/.github/workflows/ci.yaml b/.github/workflows/ci.yaml\n"
+        "--- a/.github/workflows/ci.yaml\n"
+        "+++ b/.github/workflows/ci.yaml\n"
+        "@@ -40,9 +40,9 @@ jobs:\n"
+        '-          version: "0.11.0"\n'
+        '+          version: "0.12.0"\n'
+        "    permissions:\n"
+        "-      contents: read\n"
+        "+      contents: write\n"
+    )
+    assert workflow_change_review_kind(permissions) in ("destructive", "ambiguous")
+    # A runner-selection change next to a version bump is ambiguous (not
+    # caught by a destructive keyword, but rejected by the pin-only proof).
+    runner = (
+        "diff --git a/.github/workflows/ci.yaml b/.github/workflows/ci.yaml\n"
+        "--- a/.github/workflows/ci.yaml\n"
+        "+++ b/.github/workflows/ci.yaml\n"
+        "@@ -40,9 +40,9 @@ jobs:\n"
+        "    runs-on:\n"
+        "-      - ubuntu-latest\n"
+        "+      - windows-latest\n"
+        '-          version: "0.11.0"\n'
+        '+          version: "0.12.0"\n'
+    )
+    assert workflow_change_review_kind(runner) == "ambiguous"
+
+
 def test_workflow_change_review_kind_adds_with_input_to_existing_reusable():
     """Adding/removing key/value inputs inside an unchanged ``with:`` block
     of an existing ``uses:`` reusable call is additive config-enable work
